@@ -132,9 +132,14 @@ function Limit-Reset([string]$text) {
 # The Claude account logged in now (~/.claude.json) and when the login was last written
 # (~/.claude/.credentials.json). Marvin switches accounts with /login in any Claude window while a
 # run waits or works; the next session, or the carried-on one, starts under whatever is logged in.
+# The email is read with a pattern, not ConvertFrom-Json: Windows PowerShell 5.1 refuses the whole
+# file when two keys differ only in case (a folder listed as Desktop and desktop), and the account
+# then read blank, so a /login at a usage limit went unseen.
+function Read-Email([string]$text) {
+    [regex]::Match($text, '"oauthAccount"\s*:\s*\{[^{}]*?"emailAddress"\s*:\s*"([^"]+)"').Groups[1].Value
+}
 function Current-Login {
-    $email = try { ((Get-Content -LiteralPath (Join-Path $env:USERPROFILE '.claude.json') -Raw -Encoding utf8 |
-        ConvertFrom-Json).oauthAccount).emailAddress } catch { '' }
+    $email = try { Read-Email ([IO.File]::ReadAllText((Join-Path $env:USERPROFILE '.claude.json'))) } catch { '' }
     $cred = Join-Path $env:USERPROFILE '.claude\.credentials.json'
     $stamp = if (Test-Path -LiteralPath $cred) { (Get-Item -LiteralPath $cred).LastWriteTimeUtc.Ticks } else { 0 }
     @{ Email = "$email"; Stamp = $stamp }

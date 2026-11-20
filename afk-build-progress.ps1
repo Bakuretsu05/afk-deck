@@ -85,7 +85,9 @@ function Usage([string]$runDir, [string]$preferred) {
 
 # The Claude account logged in on this PC now (~/.claude.json): new sessions start under it.
 function Login-Now {
-    try { ((Get-Content -LiteralPath (Join-Path $env:USERPROFILE '.claude.json') -Raw -Encoding utf8 | ConvertFrom-Json).oauthAccount).emailAddress }
+    # A pattern, not ConvertFrom-Json, which refuses the file over keys that differ only in case.
+    try { [regex]::Match([IO.File]::ReadAllText((Join-Path $env:USERPROFILE '.claude.json')),
+                         '"oauthAccount"\s*:\s*\{[^{}]*?"emailAddress"\s*:\s*"([^"]+)"').Groups[1].Value }
     catch { '' }
 }
 
