@@ -3,7 +3,7 @@
 # 13: The Note box saves Marvin's notes into the run record
 
 **Category:** enhancement
-**Status:** ready-for-agent
+**Status:** built (unattended run, 2026-11-20)
 **Blocked by:** 02
 **Design:** `design.md`: The page (Note), The records (field notes); `decisions\0016`.
 **Target:** the canvas's `Main` artboard, the Note panel.
@@ -16,8 +16,44 @@
 
 ## Acceptance criteria
 
-- [ ] Clicked in Chrome: a saved note appears in `events.jsonl` with its time and ticket, and the
+- [x] Clicked in Chrome: a saved note appears in `events.jsonl` with its time and ticket, and the
       count goes up.
-- [ ] An empty note is not saved.
+- [x] An empty note is not saved.
 
 ## Comments
+
+**2026-11-20, built (unattended run, lane c).**
+
+What was built:
+- `POST /api/note {text}`: the text, trimmed, goes to the run record as a `note` event with its
+  time and the ticket in its session now (`null` when none). A blank note gets 400, no run 409,
+  and a write that fails after its retries gets 500 (so the page never empties the box for a
+  lost note).
+- `record.fold` counts the notes and keeps the last one's time and ticket; `/api/state` carries
+  both under `run`. `record.event` now writes under one lock, because the run's thread and the
+  page both append to `events.jsonl`.
+- The page: a Note panel under the side panel whenever a run exists, with a box and **Save note**
+  (disabled while the box is blank), and the line "saved with <time> and ticket <NN> · N notes
+  this run". The 2 s refresh only rewrites that line, so text being typed survives it.
+- `tests\test_note.py`: 8 tests (fold, the running ticket, the endpoint with no run, a finished
+  run, a live run, a blank note, a failed write). Suite: 46 pass.
+
+Decided without Marvin (unattended run):
+1. A note is saved to the latest run even after it has finished or stopped ("whenever a run
+   exists"), with ticket none. Such a note comes after the end-of-run summary (ticket 14) has
+   written its field notes, so it reaches the run record but not that entry.
+2. A ticket counts as running only while the program is working on that run. A run left
+   behind by a crash has ticket none, even if its record shows a ticket mid-session.
+3. When no note has been saved yet, the line reads "0 notes this run". With no ticket running
+   it reads "and no ticket".
+
+Clicked in Chrome (sample deck, port 8769): before a run there was no Note box. I started a run
+of sample 01 alone. Spaces only left Save note disabled and saved nothing. A note saved while 01
+ran showed "saved with 10:51 AM and ticket 01 · 1 note this run", the box emptied, and
+`events.jsonl` got `"ticket": "01"`. After the run finished, a second note showed "and no ticket
+· 2 notes this run". After the review fixes, a third note took the count to 3; the record holds
+exactly 3 notes. The account changed mid-ticket (a real usage limit), so the last click was made
+on this PC's other Chrome profile.
+
+What Marvin should click: on a run, type a note and click **Save note**; the count goes up by
+one and the box empties. Then open `runs\<run>\events.jsonl` and find the `note` line.

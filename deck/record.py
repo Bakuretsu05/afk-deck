@@ -6,11 +6,13 @@ import datetime
 import json
 import os
 import sys
+import threading
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RUNS = os.path.join(ROOT, "runs")
 EVENTS = "events.jsonl"
+WRITING = threading.Lock()
 
 
 def now():
@@ -44,12 +46,15 @@ def path(run, name):
 
 
 def event(run, kind, **fields):
+    """Appends one event; True once it is written, False if every try failed."""
     line = json.dumps({"t": now(), "event": kind, **fields}, ensure_ascii=False) + "\n"
 
     def write():
         with open(path(run, EVENTS), "a", encoding="utf-8") as f:
             f.write(line)
-    retry(write)
+        return True
+    with WRITING:  # the run's thread and the page's Note both append: one line at a time
+        return bool(retry(write))
 
 
 def write_text(run, name, text):
@@ -87,7 +92,8 @@ def read_events(run):
 
 def fold(events):
     """The run's state from its events: when it started, whether it finished, each ticket's state."""
-    run = {"started": None, "finished": None, "stopped": None, "tickets": {}, "order": []}
+    run = {"started": None, "finished": None, "stopped": None, "tickets": {}, "order": [],
+           "notes": 0, "last_note": None}
     for e in events:
         kind, nn = e.get("event"), e.get("ticket")
         if kind == "run started":
@@ -125,4 +131,12 @@ def fold(events):
             run["stopped"] = {"t": e["t"], "why": e.get("why", "")}
         elif kind == "run finished":
             run["finished"] = e["t"]
+        elif kind == "note":
+            run["notes"] += 1
+            run["last_note"] = {"t": e["t"], "ticket": nn}
     return run
+
+
+def running_ticket(run):
+    """The folded run's ticket in its session now, or None."""
+    return next((nn for nn in run["order"] if run["tickets"].get(nn, {}).get("state") == "RUNNING"), None)

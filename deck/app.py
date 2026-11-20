@@ -1,4 +1,4 @@
-"""The page on 127.0.0.1:8766 and the calls it makes: the state, Start, and a waiting ticket's Build tick."""
+"""The page on 127.0.0.1:8766 and the calls it makes: the state, Start, a waiting ticket's ticks, a note."""
 import os
 
 from flask import Flask, jsonify, request, send_from_directory
@@ -43,7 +43,7 @@ def state(ws, runner):
         "check": " ".join(os.path.basename(c) if i == 0 else c for i, c in enumerate(check)),
         "running": runner.busy,
         "run": {"id": run_id, "started": run["started"], "finished": run["finished"],
-                "stopped": run["stopped"]} if run else None,
+                "stopped": run["stopped"], "notes": run["notes"], "last_note": run["last_note"]} if run else None,
         "tickets": sorted(rows.values(), key=lambda r: int(r["number"])),
     }
 
@@ -82,5 +82,22 @@ def make_app(ws):
         if not runner.set_tick(str(body.get("ticket")), str(body.get("tick")), bool(body.get("on"))):
             return jsonify(error="only a waiting ticket's tick can change"), 409
         return jsonify(ok=True)
+
+    @app.post("/api/note")
+    def api_note():
+        """Marvin's note, saved to the run record with the time and the ticket running (or none)."""
+        text = (request.get_json(silent=True) or {}).get("text")
+        text = text.strip() if isinstance(text, str) else ""
+        if not text:
+            return jsonify(error="an empty note is not saved"), 400
+        live = runner.run
+        run_id = live or record.latest_run()
+        if not run_id:
+            return jsonify(error="no run yet"), 409
+        nn = record.running_ticket(record.fold(record.read_events(run_id))) if run_id == live else None
+        if not record.event(run_id, "note", ticket=nn, text=text):
+            return jsonify(error="the run record could not be written"), 500
+        run = record.fold(record.read_events(run_id))
+        return jsonify(notes=run["notes"], last_note=run["last_note"])
 
     return app

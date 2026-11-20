@@ -84,6 +84,10 @@ tr.out td.num, tr.out td.title { color: var(--faint); }
 .ok { color: var(--good); } .no { color: var(--bad); }
 .reply { white-space: pre-wrap; background: var(--tile); border-radius: 8px; padding: 12px; max-height: 420px; overflow: auto; font-size: 13px; color: var(--soft); margin: 0; }
 .empty { color: var(--faint); }
+#side:not(:empty) + #note { margin-top: 16px; }
+#note textarea { width: 100%; resize: vertical; background: var(--tile); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; font: 14px/1.45 Inter, system-ui, sans-serif; }
+#note textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.note-row { display: flex; align-items: center; gap: 12px; margin-top: 10px; flex-wrap: wrap; }
 </style>
 </head>
 <body>
@@ -105,7 +109,12 @@ tr.out td.num, tr.out td.title { color: var(--faint); }
       <tbody id="rows"></tbody>
     </table></div>
   </section>
-  <aside id="side"></aside>
+  <aside><div id="side"></div>
+    <div class="panel side" id="note" hidden><h2>Note</h2><div class="body">
+      <textarea id="note-text" rows="3" aria-label="Note"></textarea>
+      <div class="note-row"><button id="note-save" disabled>Save note</button>
+        <span class="sub" id="note-status"></span></div></div></div>
+  </aside>
 </main>
 <script>
 let S = null, starting = false;
@@ -209,7 +218,34 @@ function render() {
   }).join("") || `<tr><td colspan="7" class="empty">No ready tickets</td></tr>`;
   document.querySelectorAll("input[data-n]").forEach(i => i.onchange = () => setTick(i.dataset.kind, [i.dataset.n], i.checked));
   renderSide(inRun, views);
+  renderNote();
 }
+
+// Note: under the side panel whenever a run exists. Polls only change its count line, never the box.
+let saving = false;
+function renderNote() {
+  $("note").hidden = !S.run;
+  if (!S.run) return;
+  const n = S.run.notes || 0, last = S.run.last_note;
+  const count = `<span class="mono" id="note-count">${n}</span> note${n === 1 ? "" : "s"} this run`;
+  $("note-status").innerHTML = last
+    ? `saved with <span class="mono">${clock(last.t)}</span> and ${last.ticket ? `ticket <span class="mono">${esc(last.ticket)}</span>` : "no ticket"} · ${count}`
+    : count;
+  noteButton();
+}
+const noteButton = () => $("note-save").disabled = saving || !$("note-text").value.trim();
+$("note-text").oninput = noteButton;
+$("note-save").onclick = async () => {
+  const text = $("note-text").value.trim();
+  if (!text) return;
+  saving = true; noteButton();
+  try {
+    const r = await fetch("/api/note", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({text})});
+    if (r.ok && $("note-text").value.trim() === text) $("note-text").value = "";  // keeps what was typed while saving
+  } catch (e) {}
+  saving = false;
+  await poll();
+};
 
 async function setTick(kind, numbers, on) {
   if (!S.running) {
