@@ -1,0 +1,20 @@
+{
+  "permissions": {
+    "deny": [
+      "Edit(//c/Users/Marvin.Chandra/Desktop/DEVT-Data-Hub/**)",
+      "Write(//c/Users/Marvin.Chandra/Desktop/DEVT-Data-Hub/**)",
+      "NotebookEdit(//c/Users/Marvin.Chandra/Desktop/DEVT-Data-Hub/**)",
+      "Edit(//c/Users/Marvin.Chandra/Desktop/DEVT-Data-Hub-WS/**)",
+      "Write(//c/Users/Marvin.Chandra/Desktop/DEVT-Data-Hub-WS/**)",
+      "NotebookEdit(//c/Users/Marvin.Chandra/Desktop/DEVT-Data-Hub-WS/**)",
+      "Edit(//c/Users/Marvin.Chandra/Desktop/data-integrity-ws/platforms/**)",
+      "Write(//c/Users/Marvin.Chandra/Desktop/data-integrity-ws/platforms/**)",
+      "NotebookEdit(//c/Users/Marvin.Chandra/Desktop/data-integrity-ws/platforms/**)",
+      "Edit(//k/**)",
+      "Write(//k/**)",
+      "NotebookEdit(//k/**)",
+      "Bash(git push*)",
+      "PowerShell(git push*)"
+    ]
+  }
+}

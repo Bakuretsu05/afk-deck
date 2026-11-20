@@ -1,0 +1,10 @@
+# The run record: every event of every run, with ticket titles and replies. Never in git.
+/runs/
+# The deck's embeddable Python with Flask, built by make-python.ps1.
+/python/
+# What tests and checks make (the sample workspace among them).
+/out/
+
+.claude/settings.local.json
+__pycache__/
+*.pyc
