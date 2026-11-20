@@ -19,6 +19,11 @@ USAGE_EVERY = 300  # seconds: unchanged usage is still written this often, to ke
 AFTER_RESET = 180  # seconds after a limit's reset before its session carries on
 NO_RESET_WAIT = 1800  # seconds a limit waits when no rate_limit_event named its reset
 CARRY_ONS = 30  # carry-ons on one ticket before the run stops (interrupted too often)
+OFFLINE_RETRY = 600  # seconds between tries while the connection is lost
+OFFLINE_GIVE_UP = 3 * 3600  # seconds without a connection before the run stops
+LOGIN_WAIT_CHECK = 60  # seconds between looks at the login while a refused login waits
+LOGIN_WAIT = 12 * 3600  # seconds a refused login waits for a new /login before the run stops
+WHY = {"limit": "a usage limit", "login": "a refused login", "offline": "a lost connection"}
 
 
 def limit_until(resets, now=None):
@@ -55,6 +60,11 @@ def carry_on_prompt(ws, ticket, why):
     """The prompt a stopped session carries on with (`--resume`)."""
     return (f"You were stopped partway through `{ws['tickets']}\\{ticket.file}` ({why}). "
             "Carry on from where you stopped, under the same rules.")
+
+
+def hours(seconds):
+    """A span for a stop's reason: "3 hours", or "5 s" under an hour (as tests set it)."""
+    return f"{seconds / 3600:g} hours" if seconds >= 3600 else f"{seconds:g} s"
 
 
 def limit_notice(nn, who, until):
@@ -228,11 +238,11 @@ class Runner:
         exit_code, s, too_long, stopped = self._sessions(run, ticket, prompt(self.ws, ticket, **ticks))
         seconds = round(time.monotonic() - began)
         if stopped:
-            record.event(run, "ticket finished", ticket=nn, state="STOPPED", failed=["Interrupted too often"
-                         if s.session_id else "No session to carry on"], seconds=seconds)
-            return "STOPPED", stopped
+            label, why = stopped
+            record.event(run, "ticket finished", ticket=nn, state="STOPPED", failed=[label], seconds=seconds)
+            return "STOPPED", why
         if too_long:
-            why = f"{nn} ran too long ({TOO_LONG // 3600} hours)" if TOO_LONG >= 3600 else f"{nn} ran too long ({TOO_LONG} s)"
+            why = f"{nn} ran too long ({hours(TOO_LONG)})"
             record.event(run, "ticket finished", ticket=nn, state="STOPPED", failed=["Ran too long"], seconds=seconds)
             return "STOPPED", why
 
@@ -266,35 +276,87 @@ class Runner:
         return state, (f"{nn} failed its checks: {', '.join(failed)}" if failed else None)
 
     def _sessions(self, run, ticket, text):
-        """Runs the ticket's session; a usage limit waits for the reset or a new login, then carries the
-        same session on with `--resume`, up to CARRY_ONS times. Returns the last session's exit code, its
-        stream, whether it ran too long, and why the run must stop (None to go on to the checks)."""
-        nn, carry_ons, resume, worked = ticket.number, 0, None, 0.0
+        """Runs the ticket's session; a usage limit waits for the reset or a new login, a refused login
+        waits for a new login, a lost connection tries again every OFFLINE_RETRY seconds; each then carries
+        the same session on with `--resume`, up to CARRY_ONS times. Returns the last session's exit code,
+        its stream, whether it ran too long, and, if the run must stop, (the ticket's failed label, why)."""
+        nn, carry_ons, resume, worked, fresh_prompt = ticket.number, 0, None, 0.0, text
+        offline_since = None  # when the connection was first lost, for OFFLINE_GIVE_UP
         while True:
-            began = time.monotonic()  # TOO_LONG counts the ticket's sessions together, not its limit waits
+            began = time.monotonic()  # TOO_LONG counts the ticket's sessions together, not its waits
             exit_code, s, too_long = self._session(run, ticket, text, resume=resume, n=carry_ons + 1,
                                                    budget=max(1.0, TOO_LONG - worked))
-            worked += time.monotonic() - began
+            lasted = time.monotonic() - began
+            worked += lasted
+            if lasted >= OFFLINE_RETRY:  # a session that worked this long had its connection back
+                offline_since = None
             reply_file = f"{nn}-reply.md"
             record.write_text(run, reply_file, s.reply or "")
+            what = stream.interrupted(s, clean=exit_code == 0 and not s.is_error)
             record.event(run, "session ended", ticket=nn, exit=exit_code, session_id=s.session_id,
-                         is_error=s.is_error, reply_file=reply_file, limit=s.limit)
-            if too_long or not s.limit:
+                         is_error=s.is_error, reply_file=reply_file, limit=s.limit, login=s.login,
+                         offline=s.offline)
+            if too_long or not what:
                 return exit_code, s, too_long, None
-            if not s.session_id:
-                return exit_code, s, too_long, f"{nn} hit a usage limit with no session id to carry on"
+            if not s.session_id and what == "limit":
+                return exit_code, s, too_long, ("No session to carry on",
+                                                f"{nn} hit a usage limit with no session id to carry on")
             if carry_ons >= CARRY_ONS:
-                return exit_code, s, too_long, f"{nn} was interrupted too often ({CARRY_ONS} carry-ons)"
-            why = self._wait_limit(run, nn, s)
+                return exit_code, s, too_long, ("Interrupted too often",
+                                                f"{nn} was interrupted too often ({CARRY_ONS} carry-ons)")
+            if what == "offline":
+                if offline_since is None:
+                    offline_since = time.time()
+                if time.time() - offline_since >= OFFLINE_GIVE_UP:
+                    return exit_code, s, too_long, ("No connection",
+                                                    f"{nn}: no connection for {hours(OFFLINE_GIVE_UP)}")
+                why = self._wait_offline(run, nn, s)
+            else:
+                offline_since = None
+                why = self._wait_limit(run, nn, s) if what == "limit" else self._wait_login(run, nn, s)
+                if why is None:
+                    return exit_code, s, too_long, ("Login refused",
+                                                    f"{nn}: no new login within {hours(LOGIN_WAIT)}")
             carry_ons += 1
-            resume, text = s.session_id, carry_on_prompt(self.ws, ticket, "a usage limit")
+            # A session that never named its id (refused before it began) starts the ticket afresh.
+            resume = s.session_id
+            text = carry_on_prompt(self.ws, ticket, WHY[what]) if resume else fresh_prompt
             record.event(run, "session carried on", ticket=nn, session_id=resume, carry_on=carry_ons, why=why)
+
+    def _wait_offline(self, run, nn, s):
+        """Shows the lost connection and waits OFFLINE_RETRY seconds; returns why the wait ended."""
+        start = time.time()
+        until = start + OFFLINE_RETRY
+        record.event(run, "no connection", ticket=nn, text=s.offline[:300], until=until)
+        while time.time() < until:  # in steps, so a clock changed by sleep or hibernation is caught up
+            time.sleep(max(0, min(60, until - time.time())))
+        record.event(run, "no connection over", ticket=nn, why="trying again",
+                     seconds=round(time.time() - start))
+        return "trying again"
+
+    def _wait_login(self, run, nn, s):
+        """Shows the refused login and waits for a new one (another account, or the same one logged in
+        again), looking every LOGIN_WAIT_CHECK seconds, up to LOGIN_WAIT; returns why the wait ended, or
+        None when no new login came."""
+        login, start = self.login.stamp(), time.time()
+        until = start + LOGIN_WAIT
+        record.event(run, "login refused", ticket=nn, account=login[0], text=s.login[:300], until=until)
+        why = None
+        while time.time() < until:
+            time.sleep(max(0, min(LOGIN_WAIT_CHECK, until - time.time())))
+            now = self.login.stamp()
+            if now[0] and now != login:
+                self.note_account(run)
+                why = "the login changed"
+                break
+        record.event(run, "login over", ticket=nn, why=why or "no new login", seconds=round(time.time() - start))
+        return why
 
     def _wait_limit(self, run, nn, s):
         """Shows LIMIT and waits until 3 minutes after the reset or until the login changes from the one at
         the limit (taken then, so a token refreshed during the session is not a change), looking every
         LOGIN_CHECK_SECONDS; returns which ended the wait."""
-        login = self.login.stamp()
+        login, start = self.login.stamp(), time.time()
         who = login[0]
         until = limit_until(s.resets)
         record.event(run, "limit", ticket=nn, account=who, text=s.limit, resets=s.resets, until=until)
@@ -311,7 +373,7 @@ class Runner:
                 break
         else:
             why = "the reset passed"
-        record.event(run, "limit over", ticket=nn, why=why)
+        record.event(run, "limit over", ticket=nn, why=why, seconds=round(time.time() - start))
         return why
 
     def _session(self, run, ticket, text, resume=None, n=1, budget=TOO_LONG):
@@ -353,7 +415,11 @@ class Runner:
                 obj = stream.read_line(s, line)
                 if obj and obj.get("type") == "rate_limit_event":
                     self.note_usage(run, s.usage)
-            return p.wait(), s, too_long.is_set()
+            code = p.wait()
+            p.stdout.close()
+            if code != 0:  # a login refused or a connection lost before any result line says so on stderr
+                stream.read_error_text(s, record.read_text(run, f"{nn}-session{suffix}.err"))
+            return code, s, too_long.is_set()
         finally:
             if timer:
                 timer.cancel()

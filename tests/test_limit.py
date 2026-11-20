@@ -179,7 +179,7 @@ class CarryOn(unittest.TestCase):
         with mock.patch.object(runner, "limit_until", lambda resets, now=None: 0):
             _, s, _, stopped = self.r._sessions("run-x", self.ticket(), "p")
         self.assertEqual(len(self.calls), 31)  # the first session and 30 carry-ons
-        self.assertEqual(stopped, "07 was interrupted too often (30 carry-ons)")
+        self.assertEqual(stopped, ("Interrupted too often", "07 was interrupted too often (30 carry-ons)"))
 
     def test_ran_too_long_counts_the_tickets_sessions_together(self):
         budgets, outcomes = [], ["limit", "done"]
@@ -211,7 +211,7 @@ class CarryOn(unittest.TestCase):
             return 1, stream.Stream(limit="You've hit your limit", is_error=True), False
         self.r._session = fake
         _, s, _, stopped = self.r._sessions("run-x", self.ticket(), "p")
-        self.assertIn("no session id", stopped)
+        self.assertIn("no session id", stopped[1])
 
 
 class FoldLimit(unittest.TestCase):

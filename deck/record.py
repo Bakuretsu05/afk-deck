@@ -105,6 +105,11 @@ def read_events(run):
     return out
 
 
+# A ticket's waits, each shown LIMIT with what it waits for, and the events that end them.
+WAITS = {"limit": "limit", "login refused": "login", "no connection": "offline"}
+WAITS_OVER = {"limit over": "limit", "login over": "login", "no connection over": "offline"}
+
+
 def fold(events):
     """The run's state from its events: when it started, whether it finished, each ticket's state."""
     run = {"started": None, "finished": None, "stopped": None, "tickets": {}, "order": [], "notices": []}
@@ -139,9 +144,12 @@ def fold(events):
                 t["sessions"] = t.get("sessions", 0) + 1
         elif kind == "session ended":
             run["tickets"][nn].update(reply_file=e.get("reply_file"), exit=e.get("exit"))
-        elif kind == "limit":  # waiting for the reset or a new login, its session kept
+        elif kind in WAITS:  # waiting for the reset, a new login or the network, its session kept
             run["tickets"][nn].update(state="LIMIT", limit={
-                "account": e.get("account"), "resets": e.get("resets"), "until": e.get("until"), "since": e["t"]})
+                "what": WAITS[kind], "account": e.get("account"), "resets": e.get("resets"),
+                "until": e.get("until"), "text": e.get("text"), "since": e["t"]})
+        elif kind in WAITS_OVER:  # the time the wait cost
+            run["tickets"][nn].setdefault("waits", []).append({"what": WAITS_OVER[kind], "seconds": e.get("seconds")})
         elif kind == "session carried on":
             run["tickets"][nn].update(state="RUNNING", limit=None, carry_ons=e.get("carry_on"))
         elif kind == "check":

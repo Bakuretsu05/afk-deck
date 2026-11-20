@@ -30,6 +30,7 @@ def state(ws, runner):
                         "started": t.get("started"), "seconds": t.get("seconds"),
                         "failed": t.get("failed", []), "checks": t.get("checks", []), "reply": reply,
                         "limit": t.get("limit") if badge == "LIMIT" else None, "sessions": t.get("sessions", 0),
+                        "waits": t.get("waits", []),
                         "in_run": True, "ready": False}
     for t in all_tickets.values():
         if t.number in rows:  # in the last run: keeps its badge, and can be ticked again while still ready

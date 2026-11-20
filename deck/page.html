@@ -228,7 +228,19 @@ function render() {
   const limited = S.running && inRun.find(t => t.badge === "LIMIT" && t.limit);
   b.hidden = S.running && !limited;
   b.className = "panel banner" + (limited ? " wait" : "");
-  if (limited) {
+  if (limited && limited.limit.what === "offline") {
+    const L = limited.limit;
+    b.innerHTML = `<div class="grow"><div class="big" id="limit-head">No connection</div>
+      <div class="sub mono" id="limit-text">${esc(L.text || "")}</div>
+      <div class="sub"><span class="mono">${limited.number}</span> tries again at <span class="mono" id="limit-until">${stamp(L.until * 1000)}</span> on the same session, its work kept. Stops after 3 hours without a connection</div></div>
+      <div><div class="k sub">Tries again in</div><div class="countdown" id="countdown" data-to="${L.until * 1000}">${countdown(L.until * 1000)}</div></div>`;
+  } else if (limited && limited.limit.what === "login") {
+    const L = limited.limit;
+    b.innerHTML = `<div class="grow"><div class="big" id="limit-head">Login refused on <span class="mono">${esc(L.account || "this account")}</span></div>
+      <div class="sub mono" id="limit-text">${esc(L.text || "")}</div>
+      <div class="sub">Log in with <span class="mono">/login</span> in any Claude window and <span class="mono">${limited.number}</span> carries on within a minute, its work kept. Stops at <span class="mono" id="limit-until">${stamp(L.until * 1000)}</span></div></div>
+      <div><div class="k sub">Stops in</div><div class="countdown" id="countdown" data-to="${L.until * 1000}">${countdown(L.until * 1000)}</div></div>`;
+  } else if (limited) {
     const L = limited.limit;
     b.innerHTML = `<div class="grow"><div class="big" id="limit-head">Usage limit on <span class="mono">${esc(L.account || "this account")}</span></div>
       <div class="sub">Switch with <span class="mono">/login</span> in any Claude window and <span class="mono">${limited.number}</span> carries on within a minute, its work kept. Or it waits for the reset</div>
@@ -262,13 +274,27 @@ function render() {
       const by = t.blocked_by && t.blocked_by.length ? t.blocked_by.join(", ") : "";
       time = by ? "after " + by : "";
     }
-    const why = ["FAILED", "SKIPPED", "STOPPED"].includes(v.badge) && t.failed && t.failed.length
-      ? `<span class="why${v.badge === "SKIPPED" ? " sub" : ""}">${esc(t.failed.join(", "))}</span>` : "";
+    const why = (["FAILED", "SKIPPED", "STOPPED"].includes(v.badge) && t.failed && t.failed.length
+      ? `<span class="why${v.badge === "SKIPPED" ? " sub" : ""}">${esc(t.failed.join(", "))}</span>` : "") + waitLine(t, v.badge);
     return `<tr data-ticket="${t.number}" class="${v.badge === "LEFT OUT" || v.badge === "SKIPPED" ? "out" : ""}"><td class="num">${t.number}</td><td class="title">${esc(t.title)}</td>
       <td><span class="badge ${cls(v.badge)}" data-state>${v.badge}</span>${why}</td>${KINDS.map(k => `<td class="tk">${tickBox(k, t.number, v[k])}</td>`).join("")}<td class="mono">${esc(time)}</td></tr>`;
   }).join("") || `<tr><td colspan="7" class="empty">No ready tickets</td></tr>`;
   document.querySelectorAll("input[data-n]").forEach(i => i.onchange = () => setTick(i.dataset.kind, [i.dataset.n], i.checked));
   renderSide(inRun, views);
+}
+
+// Under a ticket's badge: what it waits for now, and each kind of wait it had with the time it cost.
+const WAIT = {limit: "usage limit", login: "login refused", offline: "no connection"};
+function waitLine(t, badge) {
+  const now = badge === "LIMIT" && t.limit ? WAIT[t.limit.what] || "" : "";
+  const cost = {};
+  for (const w of t.waits || []) {
+    const c = cost[w.what] = cost[w.what] || {n: 0, s: 0, known: false};
+    c.n++; c.s += w.seconds || 0; c.known = c.known || w.seconds != null;  // runs before ticket 08 kept no time
+  }
+  const past = Object.entries(cost).map(([k, c]) => `${WAIT[k] || k}${c.n > 1 ? ` ${c.n}×` : ""}${c.known ? " " + dur(c.s) : ""}`);
+  const text = [now && "now: " + now, ...past].filter(Boolean).join(" · ");
+  return text ? `<span class="why sub" data-waits>${esc(text)}</span>` : "";
 }
 
 async function setTick(kind, numbers, on) {
@@ -300,7 +326,7 @@ function renderSide(inRun, views) {
   const cur = inRun.find(t => t.badge === "RUNNING" || t.badge === "LIMIT");
   if (S.running && cur) {
     const paused = cur.badge === "LIMIT" ? `<div class="paused" id="paused"><span class="badge b-LIMIT">LIMIT</span>
-      Paused${cur.stage ? " at " + esc(cur.stage) : ""} · work saved, session kept</div>` : "";
+      Paused${cur.stage ? " at " + esc(cur.stage) : ""}${cur.limit && WAIT[cur.limit.what] ? " · " + WAIT[cur.limit.what] : ""} · work saved, session kept</div>` : "";
     $("side").innerHTML = `<div class="panel side"><h2>Now building</h2><div class="body">
       <div class="big"><span class="mono">${cur.number}</span> ${esc(cur.title)}</div>${paused}
       <div class="tiles"><div class="tile"><div class="k">So far</div><div class="v mono">${dur(since(cur.started))}</div></div>

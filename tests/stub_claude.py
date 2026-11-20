@@ -1,7 +1,10 @@
-r"""A stand-in for `claude` on the sample workspace (out\sample-limit-settings.json): a made-up usage limit.
+r"""A stand-in for `claude` on the sample workspace (out\sample-limit-settings.json): a made-up usage limit;
+with `--offline` (out\sample-offline-settings.json), a made-up lost connection; with `--login`
+(out\sample-login-settings.json), a made-up refused login (a 401).
 
 Started fresh (`-p`), it writes a stream that hits a usage limit in a middle `result` line, with a
-`rate_limit_event` whose reset is two hours away, and exits 1. Carried on (`--resume <id> -p ...`), it
+`rate_limit_event` whose reset is two hours away, and exits 1; with `--offline`, an error result holding a
+Cloudflare 403 page, and exits 1. Carried on (`--resume <id> -p ...`), it
 builds the ticket its prompt names (a file, the Status set to built, one commit) and replies. Every call's
 arguments go to out\stub-claude-calls.jsonl.
 """
@@ -22,11 +25,22 @@ def say(obj):
 
 
 def main(argv):
+    sys.stdout.reconfigure(encoding="utf-8")  # as the real `claude` writes its stream
     with open(os.path.join(ROOT, "out", "stub-claude-calls.jsonl"), "a", encoding="utf-8") as f:
         f.write(json.dumps({"t": time.time(), "argv": argv}) + "\n")
     text = argv[argv.index("-p") + 1] if "-p" in argv else ""
     found = re.search(r"([\w.-]+\\)?(\d+-[\w-]+\.md)", text)
     say({"type": "system", "subtype": "init", "session_id": SESSION})
+    if "--offline" in argv and "--resume" not in argv:  # the connection lost: a Cloudflare 403 page
+        say({"type": "assistant", "message": {"content": [{"type": "text", "text": "Reading the ticket"}]},
+             "session_id": SESSION})
+        say({"type": "result", "subtype": "success", "is_error": True, "api_error_status": 403,
+             "result": "API Error: 403 <title>Attention Required! | Cloudflare</title>", "session_id": SESSION})
+        return 1
+    if "--login" in argv and "--resume" not in argv:  # the login refused: a 401
+        say({"type": "result", "subtype": "success", "is_error": True, "api_error_status": 401,
+             "result": "API Error: 401 authentication_error · Please run /login", "session_id": SESSION})
+        return 1
     if "--resume" not in argv:
         resets = int(time.time()) + 2 * 3600
         say({"type": "assistant", "message": {"content": [{"type": "text", "text": "Reading the ticket"}]},
