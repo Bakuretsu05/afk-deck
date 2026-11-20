@@ -43,6 +43,12 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 20px; pa
 .grow { flex: 1; min-width: 200px; }
 button { height: 44px; padding: 0 20px; border: 0; border-radius: 8px; font: 600 14px Inter, sans-serif; cursor: pointer; background: var(--accent); color: var(--accent-text); }
 button:disabled { background: var(--tile); color: var(--faint); cursor: not-allowed; }
+button.stop:not(:disabled) { background: var(--bad-bg); color: var(--bad); box-shadow: inset 0 0 0 1px var(--banner-bad-border); }
+.tries { list-style: none; margin: 0 0 12px; padding: 0; font-size: 13px; }
+.tries li { display: grid; grid-template-columns: 48px 1fr; gap: 2px 10px; padding: 6px 0; border-bottom: 1px solid var(--border); }
+.tries li:last-child { border-bottom: 0; }
+.steps { margin: 0; padding-left: 20px; font-size: 13px; color: var(--soft); }
+.steps li { padding: 2px 0; }
 .segs { display: flex; gap: 4px; margin-top: 8px; }
 .seg { display: block; height: 6px; flex: 0 1 48px; min-width: 8px; border-radius: 3px; background: var(--border); }
 .seg.b-RUNNING { background: var(--running); } .seg.b-BUILT, .seg.b-HELD { background: var(--good); }
@@ -61,9 +67,10 @@ td.num { font: 500 13px "JetBrains Mono", monospace; color: var(--muted); width:
 .b-LEFT-OUT, .b-SKIPPED { background: transparent; color: var(--faint); box-shadow: inset 0 0 0 1px var(--border); }
 tr.out td.num, tr.out td.title { color: var(--faint); }
 .b-RUNNING { background: var(--running-bg); color: var(--running); }
-.b-BUILT, .b-HELD { background: var(--good-bg); color: var(--good); }
+.b-BUILT, .b-HELD, .b-PASSED { background: var(--good-bg); color: var(--good); }
 .b-BUILT-NO-REVIEW { background: var(--soft-good-bg); color: var(--soft-good); }
 .b-FAILED, .b-STOPPED { background: var(--bad-bg); color: var(--bad); }
+.tries .b-FAILED { background: transparent; box-shadow: inset 0 0 0 1px var(--banner-bad-border); }
 .why { display: block; margin-top: 4px; color: var(--bad); font-size: 12px; }
 .why.sub { color: var(--faint); }
 .tick { width: 44px; height: 44px; display: grid; place-items: center; cursor: pointer; margin: -10px 0; }
@@ -108,7 +115,7 @@ tr.out td.num, tr.out td.title { color: var(--faint); }
   <aside id="side"></aside>
 </main>
 <script>
-let S = null, starting = false;
+let S = null, starting = false, acting = false;
 // Ready tickets ticked off before a run, per tick (every ready ticket starts with all three on).
 const off = {build: new Set(), review: new Set(), clicks: new Set()};
 const KINDS = ["build", "review", "clicks"];
@@ -157,13 +164,34 @@ function runBar(inRun) {
   const built = counted.filter(t => t.badge === "BUILT" || t.badge === "BUILT, NO REVIEW").length;
   const end = S.run.finished || (S.run.stopped && S.run.stopped.t);
   const time = S.running ? `${dur(since(S.run.started))} so far` : end ? `took ${dur((new Date(end) - new Date(S.run.started)) / 1000)}` : "";
-  const how = S.running ? "" : S.run.finished ? "Finished" : S.run.stopped ? `Stopped: ${esc(S.run.stopped.why)}` : "";
+  const segs = `<div class="segs">${counted.map(t => `<span class="seg ${cls(t.badge)}" title="${t.number} ${t.badge}"></span>`).join("")}</div>`;
+  const carry = !S.running && S.run.carry;
   bar.hidden = false;
   bar.className = "panel banner runbar" + (!S.running && S.run.stopped ? " bad" : "");
-  bar.innerHTML = `<div class="grow"><div class="big" id="built">${built} of ${counted.length} built</div>
-    <div class="segs">${counted.map(t => `<span class="seg ${cls(t.badge)}" title="${t.number} ${t.badge}"></span>`).join("")}</div>
-    <div class="sub">${S.running ? "" : "Last run · "}Started ${clock(S.run.started)} · <span class="mono">${time}</span>${how ? " · " + how : ""}</div></div>`;
+  if (carry) {  // the Stopped banner: why, what is left, the time; Carry on from NN
+    const left = carry.left.length ? carry.left.join(" → ") : "none";
+    const at = S.run.stopped && S.run.stopped.t;
+    bar.innerHTML = `<div class="grow"><div class="big" id="stopped-why">Stopped: ${esc(S.run.stopped ? S.run.stopped.why : carry.why)}</div>${segs}
+      <div class="sub"><span id="built">${built} of ${counted.length} built</span> · Left <span class="mono" id="left">${left}</span>${at ? ` · stopped <span class="mono" id="stopped-at">${clock(at)}</span>` : ""}</div></div>
+      <button id="carry" ${acting ? "disabled" : ""}>${carry.next ? `Carry on from ${carry.next}` : "Carry on"}</button>`;
+    $("carry").onclick = carryOn;
+    return;
+  }
+  const how = S.running ? "" : S.run.finished ? "Finished" : "";
+  const stop = S.running ? `<button id="stop" class="stop" ${S.run.stopping || acting ? "disabled" : ""}>${S.run.stopping ? "Stopping…" : "Stop"}</button>` : "";
+  bar.innerHTML = `<div class="grow"><div class="big" id="built">${built} of ${counted.length} built</div>${segs}
+    <div class="sub">${S.running ? "" : "Last run · "}Started ${clock(S.run.started)} · <span class="mono">${time}</span>${how ? " · " + how : ""}</div></div>${stop}`;
+  if (stop) $("stop").onclick = stopRun;
 }
+
+async function post(url) {
+  acting = true; render();
+  try { await fetch(url, {method: "POST"}); } catch (e) {}
+  acting = false;
+  await poll();
+}
+const stopRun = () => post("/api/stop");
+const carryOn = () => post("/api/carry-on");
 
 function render() {
   if (!S) return;
@@ -246,6 +274,7 @@ function renderSide(inRun, views) {
       ${checkList(cur)}</div></div>`;
     return;
   }
+  if (!S.running && S.run && S.run.carry) { $("side").innerHTML = before + stoppedSide(S.run.carry, inRun); return; }
   const ran = inRun.filter(t => t.started || ["SKIPPED", "STOPPED"].includes(t.badge));
   const last = ran[ran.length - 1];
   if (!last) { $("side").innerHTML = before + `<div class="panel side"><h2>Last run</h2><div class="body empty">No run yet</div></div>`; return; }
@@ -255,6 +284,26 @@ function renderSide(inRun, views) {
       <div class="sub">${last.seconds != null ? "Took " + dur(last.seconds) : ""}</div>${stopped}
       <div style="margin-top:12px">${checkList(last)}</div></div></div>
     <div class="panel side"><h2>Latest reply</h2><div class="body">${last.reply ? `<pre class="reply" id="reply">${esc(last.reply)}</pre>` : `<span class="empty">No reply</span>`}</div></div>`;
+}
+
+// Stopped: each try of the ticket it stopped at, its latest reply, and what Carry on will do.
+function stoppedSide(c, inRun) {
+  const t = inRun.find(x => x.number === c.ticket);
+  const tries = t && t.tries && t.tries.length ? `<ul class="tries" id="tries">${t.tries.map(x =>
+    `<li><span class="mono sub">${clock(x.t)}</span><span>${esc(x.kind)} <span class="badge ${cls(x.state.toUpperCase())}">${esc(x.state.toUpperCase())}</span>${x.failed && x.failed.length ? `<span class="why">${esc(x.failed.join(", "))}</span>` : ""}</span></li>`).join("")}</ul>` : `<div class="empty">No session</div>`;
+  const steps = [];
+  if (c.recheck) {
+    steps.push(`Re-check ${c.ticket}`, `Checks pass: ${c.ticket} counts as built, the run goes on`);
+    steps.push(c.state === "FAILED" ? "Checks fail: the run stays stopped"
+      : `Checks fail: ${c.session_id ? `its session carries on, <span class="mono">--resume ${esc(c.session_id.slice(0, 8))}</span>` : "a fresh session builds it"}`);
+  } else if (c.ticket) steps.push(`Start ${c.ticket} once its blockers are built`);
+  const then = c.left.filter(n => n !== c.ticket);
+  steps.push(then.length ? `Then ${then.join(" → ")}` : "Then the run finishes");
+  return (t ? `<div class="panel side"><h2>What failed</h2><div class="body">
+      <div><span class="mono">${t.number}</span> ${esc(t.title)} <span class="badge ${cls(t.badge)}">${t.badge}</span></div>
+      <div style="margin-top:10px">${tries}</div>${checkList(t)}
+      ${t.reply ? `<pre class="reply" id="reply">${esc(t.reply)}</pre>` : `<span class="empty">No reply</span>`}</div></div>` : "")
+    + `<div class="panel side"><h2>Carry on will</h2><div class="body"><ol class="steps" id="carry-steps">${steps.map(s => `<li>${s}</li>`).join("")}</ol></div></div>`;
 }
 
 const checkList = t => t.checks && t.checks.length ? `<ul class="checks">${t.checks.map(c =>
