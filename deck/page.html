@@ -172,11 +172,15 @@ function runBar(inRun) {
   const end = S.run.finished || (S.run.stopped && S.run.stopped.t);
   const time = S.running ? `${dur(since(S.run.started))} so far` : end ? `took ${dur((new Date(end) - new Date(S.run.started)) / 1000)}` : "";
   const how = S.running ? "" : S.run.finished ? "Finished" : S.run.stopped ? `Stopped: ${esc(S.run.stopped.why)}` : "";
+  // The latest Windows notice: who was told, and when.
+  const n = (S.run.notices || []).slice(-1)[0];
+  const told = !n ? "" : n.ok ? `<span id="told">Windows told at <span class="mono">${clock(n.t)}</span></span>`
+    : `<span id="told" class="no">Windows notice failed at <span class="mono">${clock(n.t)}</span></span>`;
   bar.hidden = false;
   bar.className = "panel banner runbar" + (!S.running && S.run.stopped ? " bad" : "");
   bar.innerHTML = `<div class="grow"><div class="big" id="built">${built} of ${counted.length} built</div>
     <div class="segs">${counted.map(t => `<span class="seg ${cls(t.badge)}" title="${t.number} ${t.badge}"></span>`).join("")}</div>
-    <div class="sub">${S.running ? "" : "Last run · "}Started ${clock(S.run.started)} · <span class="mono">${time}</span>${how ? " · " + how : ""}</div></div>`;
+    <div class="sub">${S.running ? "" : "Last run · "}Started ${clock(S.run.started)} · <span class="mono">${time}</span>${how ? " · " + how : ""}${told ? " · " + told : ""}</div></div>`;
 }
 
 // The header's 5-hour and Weekly use: percent, a bar (the wait color at 100%) and the reset time; with no

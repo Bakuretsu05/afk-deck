@@ -45,7 +45,7 @@ def state(ws, runner):
         "account": runner.login.current(),
         "usage": runner.usage,
         "run": {"id": run_id, "started": run["started"], "finished": run["finished"],
-                "stopped": run["stopped"]} if run else None,
+                "stopped": run["stopped"], "notices": run["notices"]} if run else None,
         "tickets": sorted(rows.values(), key=lambda r: int(r["number"])),
     }
 

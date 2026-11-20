@@ -107,7 +107,7 @@ def read_events(run):
 
 def fold(events):
     """The run's state from its events: when it started, whether it finished, each ticket's state."""
-    run = {"started": None, "finished": None, "stopped": None, "tickets": {}, "order": []}
+    run = {"started": None, "finished": None, "stopped": None, "tickets": {}, "order": [], "notices": []}
     for e in events:
         kind, nn = e.get("event"), e.get("ticket")
         if kind == "run started":
@@ -145,4 +145,6 @@ def fold(events):
             run["stopped"] = {"t": e["t"], "why": e.get("why", "")}
         elif kind == "run finished":
             run["finished"] = e["t"]
+        elif kind == "notice":
+            run["notices"].append({"t": e["t"], "what": e.get("what"), "ok": bool(e.get("ok"))})
     return run

@@ -7,7 +7,7 @@ import sys
 import threading
 import time
 
-from deck import account, checks, record, stream, tickets
+from deck import account, checks, notice, record, stream, tickets
 
 # Markers that make this PC's app control deny a `claude` started from inside another (exit 400, a popup).
 CLEARED = ("AI_AGENT", "__PM_AI_MONITORED", "CLAUDECODE", "CLAUDE_PID")
@@ -175,6 +175,7 @@ class Runner:
                     record.event(run, "run stopped", why=why)
                     return
             record.event(run, "run finished")
+            notice.send(run, "finish", notice.finish_text(record.fold(record.read_events(run))))
         except Exception as e:  # the run stops, the program and the page stay up
             record.event(run, "run stopped", why=f"{type(e).__name__}: {e}")
         finally:

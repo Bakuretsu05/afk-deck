@@ -3,7 +3,7 @@
 # 06: Windows notices, starting with the finish
 
 **Category:** enhancement
-**Status:** ready-for-agent
+**Status:** built (unattended run, 2026-11-20)
 **Blocked by:** 01
 **Design:** `design.md`: Notifications (Windows), Facts for the build (Windows notices);
 `decisions\0013`.
@@ -18,7 +18,39 @@
 
 ## Acceptance criteria
 
-- [ ] A sample run's finish shows a notice on screen that stays in the Action Center.
-- [ ] With PowerShell made to fail, the run still finishes and the record says the notice failed.
+- [x] A sample run's finish shows a notice on screen that stays in the Action Center.
+- [x] With PowerShell made to fail, the run still finishes and the record says the notice failed.
 
 ## Comments
+
+**Built (unattended run, 2026-11-20).**
+
+- `deck\notice.py`: `send(run, what, text)` starts Windows PowerShell 5.1 (`-EncodedCommand`) on its own
+  thread and returns at once; the toast uses the app id `design.md` gives. The text reaches the script
+  through the environment, never quoted into it. When PowerShell ends (or after 60 s) the run record
+  gets a `notice` event: `what`, `text`, `ok`, and the `error` if it failed. Any failure (no
+  PowerShell, a non-zero exit, a timeout) is recorded, never raised.
+- The finish: after `run finished` the runner sends "Finished: N of M built" (counted as the run bar
+  counts: BUILT and BUILT, NO REVIEW out of the tickets not left out). LIMIT (07), CHROME (11) and a
+  second failure (12) call the same `notice.send`.
+- `record.fold` keeps the run's notices; `/api/state` carries them; the run bar ends with "Windows told
+  at <time>", or "Windows notice failed at <time>" in the bad color.
+- Tests: `tests\test_notice.py` (escaping, the finish text, a missing PowerShell and one exiting 2
+  both recorded as failed, `send` returning before PowerShell ends, the fold).
+- Proved on the sample workspace (port 8767): a real run of ticket 01 started from the page finished
+  BUILT; the record says the notice was sent, and the Action Center's history for the app id holds
+  "AFK Deck / Finished: 1 of 1 built" (the banner on screen itself was not seen: an unattended session
+reads the history, not the desktop). Clicked in Chrome (`bee0db11-...`): the run bar read "Last run ·
+  Started 11:06 AM · took 27s · Finished · Windows told at 11:07 AM", where before the run it had no
+  bar. PowerShell made to fail: `out\notice-fail-run.py` runs a run of no tickets with PowerShell set
+  to a missing path; the run finished and its record says `ok: false` with the error.
+
+**Decided without Marvin (unattended run):**
+
+- The notice's title is "AFK Deck" and its text the banner's words ("Finished: N of M built").
+- A notice failing does not change the run's state; the run bar says it failed, in the bad color.
+- Only the finish sends one: a run that stops for another reason (a blocker, the first failed check
+  before ticket 12 adds the fix session) sends none yet, as the ticket lists.
+
+**What to click:** start a sample run of one ticket; when it finishes, a notice "AFK Deck / Finished:
+1 of 1 built" shows and stays in the Action Center, and the run bar ends "Windows told at <time>".
