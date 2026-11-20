@@ -19,6 +19,8 @@ The reasons are in `decisions\`. This page changes only on Marvin's word.
   and Carry on all continue the same session with `--resume`), plus at most one **fix session**.
 - **Ticks:** per ticket, **Build** (in the run or left out), **Review** (`/code-review`) and
   **Clicks** (the browser check). The workspace's check (`hub test`) always runs.
+- **Model:** the model and effort a ticket's sessions run on. The run's **default** (Opus 5.5 at
+  medium unless changed), or, as an **advanced option** per ticket, its own.
 - **Checks:** what the program verifies after a ticket's session ends (below).
 - **Run record:** every event of every run, with its time, written by the program, out of git.
 
@@ -41,6 +43,7 @@ second start finds the port taken and only opens the page.
 | `check` | the command (`python\python.exe -B -m pipeline.cli test` at the repo root), the pattern of a failing item (`^Row (\d+),`), the pattern of its summary line (`samples answer`) |
 | `rules` | the line every session's prompt carries: read `.scratch\hub\flow.md` "Unattended runs, round 7" (which names round 4) first |
 | `browsers` | this PC's Chrome profiles: `bee0db11-9761-46a1-ab01-bacd73925b4b`, `b93d2a26-02a3-432a-88bc-0265c56421b9` |
+| `model` | the default model and effort: `claude-opus-5-5`, `medium`. The page's default selection changes it here |
 
 The sessions' own permissions are `session-settings.json` in this repo (as `afk-settings.json` had:
 the work tools and `mcp__claude-in-chrome` allowed; `AskUserQuestion`, `git push`, `reset --hard`,
@@ -48,8 +51,9 @@ the work tools and `mcp__claude-in-chrome` allowed; `AskUserQuestion`, `git push
 
 ### A ticket's session
 
-- `claude -p "<prompt>" --permission-mode dontAsk --settings session-settings.json --chrome
-  --output-format stream-json --verbose`, in the workspace's repo, on the installed Claude Code
+- `claude -p "<prompt>" --model <model> --effort <effort> --permission-mode dontAsk --settings
+  session-settings.json --chrome --output-format stream-json --verbose` (the ticket's own model and
+  effort, or the run's default; carrying on and its fix session use the same), in the workspace's repo, on the installed Claude Code
   (`%USERPROFILE%\.local\bin\claude.exe`), stdin from an empty file, and the child's environment
   cleared of `AI_AGENT`, `__PM_AI_MONITORED`, `CLAUDECODE`, `CLAUDE_CODE_*` and `CLAUDE_PID` (SHL's
   app control denies it otherwise, with a popup).
@@ -191,7 +195,9 @@ how long so far, and the run's one button (Start, Stop, Carry on, or New run).
 
 **The ticket table:** #, Ticket (its title), State (a badge), Build, Review, Clicks, and Time (or
 Blocked by, before a run). A waiting ticket's ticks can still change during a run; a started one's
-are locked.
+are locked. Each row has an **Advanced** control that opens the ticket's Model and Effort, each
+"Default" until set; a ticket with its own shows them as a badge (`Sonnet 5.5 · high`). Locked like
+the ticks once the ticket starts. The Chrome check keeps its own `--model haiku`.
 
 **Badges:** READY, LEFT OUT (before a run); WAITING, RUNNING, BUILT, BUILT, NO REVIEW, FIXED, LIMIT,
 CHROME, FIXING, FAILED, HELD, SKIPPED, STOPPED.
@@ -203,7 +209,7 @@ CHROME, FIXING, FAILED, HELD, SKIPPED, STOPPED.
 
 | State | Artboard | The banner and the run's button | The side panel |
 | --- | --- | --- | --- |
-| **Ready to start** | `Ready` | "N tickets ready"; four ticks: nothing uncommitted, blockers built, Chrome connected, check baseline taken; **Start N tickets** (off when none is ticked) | **This run:** to build, reviewed, clicked counts; order, rules the sessions read, the check, "one fix session, then stop". **Last run.** The table's column heads carry a tick that sets the whole column |
+| **Ready to start** | `Ready` | "N tickets ready"; four ticks: nothing uncommitted, blockers built, Chrome connected, check baseline taken; **Start N tickets** (off when none is ticked) | **This run:** to build, reviewed, clicked counts; the **default model and effort** (two pickers, kept in the settings); order, rules the sessions read, the check, "one fix session, then stop". **Last run.** The table's column heads carry a tick that sets the whole column |
 | **Running** | `Main` | run bar with **Stop** | **Now building:** number, title, the stages with time in each, so far / sessions / account tiles, the latest tool line. **Latest reply** with Open in full |
 | **Usage limit** | `Limit` | "Usage limit on <account>. Switch with /login in any Claude window and <NN> carries on within a minute, its work kept. Or it waits for the reset"; a countdown to the reset; **Stop** | Now building paused at its stage, "work saved, session kept" |
 | **Chrome missing** | `Chrome` | "Paused: no Chrome for <account>. Open its Chrome window with the Claude extension connected, then Carry on"; **Carry on**, **Stop** | **Browsers this PC has**, each with its state; Now building paused |
