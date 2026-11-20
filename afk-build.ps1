@@ -327,6 +327,14 @@ foreach ($t in $files) {
         $errors = Join-Path $Logs "$nn-stderr$suffix.txt"
         $attemptStart = Get-Date
         if ($adopted -and $attempt -eq 1) {
+            # The adopted session may be a carried-on one (05-session-2.jsonl): read its own stream,
+            # not the first one's, which ends in the limit it carried on from.
+            $latest = Get-ChildItem -LiteralPath $Logs -Filter "$nn-session*.jsonl" | Sort-Object LastWriteTime | Select-Object -Last 1
+            if ($latest -and $latest.BaseName -match '-session-(\d+)$') {
+                $attempt = [int]$Matches[1]
+                $stream = $latest.FullName
+                $errors = Join-Path $Logs "$nn-stderr-$attempt.txt"
+            }
             $p = $adopted.Process
             $attemptStart = $started
         } else {
