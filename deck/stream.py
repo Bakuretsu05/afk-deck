@@ -15,7 +15,7 @@ class Stream:
     reply: str = None
     is_error: bool = False
     usage: dict = None  # the latest rate_limit_event's windows (account.usage)
-    limit: str = None  # the latest result line that is a usage limit, in any result line, not only the last
+    limit: str = None  # the latest usage limit message, from any result line, not only the last
     resets: int = None  # when the limit resets (Unix seconds), from the latest rate_limit_event naming one
 
 

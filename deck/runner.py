@@ -90,7 +90,6 @@ class Runner:
         self.noting = threading.Lock()  # the run's thread and its login watcher both note the account
         self.usage = record.last_usage()  # the header's 5-hour and weekly use, its account and when seen
         self.usage_written = float("-inf")  # when usage was last written to the run record (monotonic)
-        self.wake = threading.Event()  # wakes a limit's wait for an early look at the login
 
     def note_account(self, run, force=False):
         """Writes the current account to the run record when it changed (or always, at a session's start)."""
@@ -270,10 +269,12 @@ class Runner:
         """Runs the ticket's session; a usage limit waits for the reset or a new login, then carries the
         same session on with `--resume`, up to CARRY_ONS times. Returns the last session's exit code, its
         stream, whether it ran too long, and why the run must stop (None to go on to the checks)."""
-        nn, carry_ons, resume = ticket.number, 0, None
+        nn, carry_ons, resume, worked = ticket.number, 0, None, 0.0
         while True:
-            login = self.login.stamp()  # the login the session ran under: a change ends a limit's wait
-            exit_code, s, too_long = self._session(run, ticket, text, resume=resume, n=carry_ons + 1)
+            began = time.monotonic()  # TOO_LONG counts the ticket's sessions together, not its limit waits
+            exit_code, s, too_long = self._session(run, ticket, text, resume=resume, n=carry_ons + 1,
+                                                   budget=max(1.0, TOO_LONG - worked))
+            worked += time.monotonic() - began
             reply_file = f"{nn}-reply.md"
             record.write_text(run, reply_file, s.reply or "")
             record.event(run, "session ended", ticket=nn, exit=exit_code, session_id=s.session_id,
@@ -284,15 +285,17 @@ class Runner:
                 return exit_code, s, too_long, f"{nn} hit a usage limit with no session id to carry on"
             if carry_ons >= CARRY_ONS:
                 return exit_code, s, too_long, f"{nn} was interrupted too often ({CARRY_ONS} carry-ons)"
-            why = self._wait_limit(run, nn, s, login)
+            why = self._wait_limit(run, nn, s)
             carry_ons += 1
             resume, text = s.session_id, carry_on_prompt(self.ws, ticket, "a usage limit")
             record.event(run, "session carried on", ticket=nn, session_id=resume, carry_on=carry_ons, why=why)
 
-    def _wait_limit(self, run, nn, s, login):
-        """Shows LIMIT and waits until 3 minutes after the reset or until the login changes from `login`,
-        looking every LOGIN_CHECK_SECONDS; returns which ended the wait."""
-        who = login[0] or self.login.current()
+    def _wait_limit(self, run, nn, s):
+        """Shows LIMIT and waits until 3 minutes after the reset or until the login changes from the one at
+        the limit (taken then, so a token refreshed during the session is not a change), looking every
+        LOGIN_CHECK_SECONDS; returns which ended the wait."""
+        login = self.login.stamp()
+        who = login[0]
         until = limit_until(s.resets)
         record.event(run, "limit", ticket=nn, account=who, text=s.limit, resets=s.resets, until=until)
         try:
@@ -300,8 +303,7 @@ class Runner:
         except Exception as e:  # a notice that fails is its own record, never a stop
             record.event(run, "notice", what="limit", ok=False, error=f"{type(e).__name__}: {e}")
         while time.time() < until:
-            if self.wake.wait(max(0, min(LOGIN_CHECK_SECONDS, until - time.time()))):
-                self.wake.clear()
+            time.sleep(max(0, min(LOGIN_CHECK_SECONDS, until - time.time())))
             now = self.login.stamp()
             if now[0] and now != login:
                 self.note_account(run)
@@ -312,9 +314,10 @@ class Runner:
         record.event(run, "limit over", ticket=nn, why=why)
         return why
 
-    def _session(self, run, ticket, text, resume=None, n=1):
+    def _session(self, run, ticket, text, resume=None, n=1, budget=TOO_LONG):
         """Runs one session of the ticket on the prompt `text` (carrying on session `resume` when given; `n`
-        numbers its stream files); returns its exit code, its stream and whether it ran too long."""
+        numbers its stream files; `budget` is the seconds the ticket has left before it ran too long);
+        returns its exit code, its stream and whether it ran too long."""
         nn = ticket.number
         empty = record.path(run, "empty-stdin.txt")
         record.write_text(run, "empty-stdin.txt", "")
@@ -339,7 +342,7 @@ class Runner:
                 too_long.set()
                 record.event(run, "ran too long", ticket=nn, seconds=TOO_LONG)
                 kill_tree(p.pid)
-            timer = threading.Timer(TOO_LONG, end_it)
+            timer = threading.Timer(budget, end_it)
             timer.daemon = True
             timer.start()
             for raw in p.stdout:

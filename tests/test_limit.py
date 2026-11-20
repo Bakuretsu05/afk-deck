@@ -117,10 +117,9 @@ class CarryOn(unittest.TestCase):
         w = mock.patch.object(runner.record, "write_text")
         w.start()
         self.addCleanup(w.stop)
-        for name in ("send",):
-            q = mock.patch.object(runner.notice, name)
-            self.notice = q.start()
-            self.addCleanup(q.stop)
+        q = mock.patch.object(runner.notice, "send")
+        self.notice = q.start()
+        self.addCleanup(q.stop)
         self.r = runner.Runner({"name": "w", "tickets": "tickets", "rules": "R"})
         self.r.login = mock.Mock()
         self.r.login.current.return_value = "a@example.invalid"
@@ -130,7 +129,7 @@ class CarryOn(unittest.TestCase):
 
     def sessions(self, outcomes):
         """`_session` replaced: each call takes the next outcome, 'limit' or 'done'."""
-        def fake(run, ticket, text, resume=None, n=1):
+        def fake(run, ticket, text, resume=None, n=1, budget=None):
             self.calls.append((text, resume))
             s = stream.Stream(session_id="sess-1")
             if outcomes.pop(0) == "limit":
@@ -182,8 +181,33 @@ class CarryOn(unittest.TestCase):
         self.assertEqual(len(self.calls), 31)  # the first session and 30 carry-ons
         self.assertEqual(stopped, "07 was interrupted too often (30 carry-ons)")
 
+    def test_ran_too_long_counts_the_tickets_sessions_together(self):
+        budgets, outcomes = [], ["limit", "done"]
+
+        def fake(run, ticket, text, resume=None, n=1, budget=None):
+            budgets.append(budget)
+            time.sleep(0.05)
+            s = stream.Stream(session_id="sess-1")
+            if outcomes.pop(0) == "limit":
+                s.limit, s.is_error = "You've hit your session limit", True
+            return 0, s, False
+        self.r._session = fake
+        with mock.patch.object(runner, "TOO_LONG", 10), \
+                mock.patch.object(runner, "limit_until", lambda resets, now=None: 0):
+            self.r._sessions("run-x", self.ticket(), "p")
+        self.assertEqual(budgets[0], 10)
+        self.assertLess(budgets[1], 9.96)
+
+    def test_a_token_refreshed_during_the_session_is_not_a_new_login(self):
+        self.sessions(["limit", "done"])
+        self.stamps.append(("a@example.invalid", 2))  # rewritten before the limit, then unchanged
+        with mock.patch.object(runner, "LOGIN_CHECK_SECONDS", 0.01), \
+                mock.patch.object(runner, "limit_until", lambda resets, now=None: time.time() + 0.1):
+            self.r._sessions("run-x", self.ticket(), "p")
+        self.assertEqual(dict(self.events)["limit over"]["why"], "the reset passed")
+
     def test_a_limit_with_no_session_id_stops_the_run(self):
-        def fake(run, ticket, text, resume=None, n=1):
+        def fake(run, ticket, text, resume=None, n=1, budget=None):
             return 1, stream.Stream(limit="You've hit your limit", is_error=True), False
         self.r._session = fake
         _, s, _, stopped = self.r._sessions("run-x", self.ticket(), "p")

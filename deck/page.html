@@ -233,7 +233,7 @@ function render() {
     b.innerHTML = `<div class="grow"><div class="big" id="limit-head">Usage limit on <span class="mono">${esc(L.account || "this account")}</span></div>
       <div class="sub">Switch with <span class="mono">/login</span> in any Claude window and <span class="mono">${limited.number}</span> carries on within a minute, its work kept. Or it waits for the reset</div>
       <div class="sub">Resets <span class="mono">${L.resets ? stamp(L.resets * 1000) : "unknown"}</span> · carries on at <span class="mono" id="limit-until">${stamp(L.until * 1000)}</span></div></div>
-      <div><div class="k sub">Reset in</div><div class="countdown" id="countdown" data-to="${(L.resets || L.until) * 1000}">${countdown((L.resets || L.until) * 1000)}</div></div>`;
+      <div><div class="k sub">${L.resets ? "Reset in" : "Carries on in"}</div><div class="countdown" id="countdown" data-to="${(L.resets || L.until) * 1000}">${countdown((L.resets || L.until) * 1000)}</div></div>`;
   } else if (!S.running) {
     const ready = S.tickets.filter(t => t.ready);
     const n = ready.filter(t => views.get(t.number).build.on).length;
