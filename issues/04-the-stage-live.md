@@ -3,7 +3,7 @@
 # 04: Now building shows the stage and the latest step, live
 
 **Category:** enhancement
-**Status:** in progress (lane c)
+**Status:** ready-for-agent
 **Blocked by:** 01
 **Design:** `design.md`: A ticket's session (Stages), The seven states (Running).
 **Target:** the canvas's `Main` artboard, the Now building panel.

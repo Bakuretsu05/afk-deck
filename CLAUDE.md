@@ -84,6 +84,15 @@ failed on a test row", "account A, account B". Ticket numbers and times are fine
 - **Git is local only.** No remote, no push, no branches unless he asks (the lanes' `lane-a`,
   `lane-b`, `lane-c` are his ask). Commit before any irreversible act.
 
+## Unattended build
+
+`afk-build.ps1` (a copy of the hub's old `afk.ps1`, `decisions\0021`) builds tickets one at a time
+in this folder on `main`, each in a fresh `claude -p`, and checks each (commit, Status, nothing
+uncommitted, no new failing test). Watch it with `afk-build-progress.ps1`; its logs are in
+`out\afk-build\`. Marvin may `/login` to another account at any time, mid-ticket included: the
+session carries on, and a limit wait carries on at once on the new account. While it runs the lanes
+below are unused, and no other session works in this folder.
+
 ## Parallel lanes
 
 Up to three sessions build tickets at once, each in its own lane (`decisions\0020`): a git worktree
