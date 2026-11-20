@@ -378,15 +378,16 @@ foreach ($t in $files) {
         if ($result) { Set-Content -LiteralPath $reply -Value $result.result -Encoding utf8 }
         if ($result -and $result.session_id) { $session = $result.session_id }
 
-        # Every result line counts: the limit message is not always the last one.
+        # Every result line counts: the limit message is not always the last one. Only an error result
+        # does: a finished reply that quotes a limit or a dropped connection (ticket 07's did) is not one.
         $allResults = @(Get-Content -LiteralPath $stream -Encoding utf8 -ErrorAction SilentlyContinue |
             Where-Object { $_ -like '{*"type":"result"*' } | ForEach-Object { $_ | ConvertFrom-Json })
         if (-not $session) { $session = $allResults | Where-Object { $_.session_id } | Select-Object -Last 1 | ForEach-Object { $_.session_id } }
-        $limitHit = $allResults | Where-Object { $_.api_error_status -eq 429 -or "$($_.result)" -match 'hit your .*limit' } | Select-Object -Last 1
+        $limitHit = $allResults | Where-Object { $_.api_error_status -eq 429 -or ($_.is_error -and "$($_.result)" -match 'hit your .*limit') } | Select-Object -Last 1
         # No internet: wait 10 minutes and carry on, up to 3 hours. A Cloudflare page is the network,
         # not the login: it once waited 4.7 hours for a /login that was never needed.
         $cloudflare = 'Cloudflare|Attention Required'
-        $offline = $allResults | Where-Object { "$($_.result)" -match "Can't reach the API|ENOTFOUND|ECONNRESET|ETIMEDOUT|EAI_AGAIN|Overloaded|overloaded_error|$cloudflare" } |
+        $offline = $allResults | Where-Object { $_.is_error -and "$($_.result)" -match "Can't reach the API|ENOTFOUND|ECONNRESET|ETIMEDOUT|EAI_AGAIN|Overloaded|overloaded_error|$cloudflare" } |
             Select-Object -Last 1
         $errText = Get-Content -LiteralPath $errors -Raw -Encoding utf8 -ErrorAction SilentlyContinue
         # Only an error result or a failed exit counts: a finished reply may mention a login in passing.
