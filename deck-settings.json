@@ -1,0 +1,16 @@
+{
+  "workspaces": [
+    {
+      "name": "DEVT-Data-Hub",
+      "repo": "C:\\Users\\Marvin.Chandra\\Desktop\\DEVT-Data-Hub",
+      "tickets": ".scratch\\hub\\issues",
+      "check": {
+        "command": ["python\\python.exe", "-B", "-m", "pipeline.cli", "test"],
+        "failing": "^Row (\\d+),",
+        "summary": "samples answer"
+      },
+      "rules": "Read .scratch\\hub\\flow.md \"Unattended runs, round 7\" (which names round 4) first.",
+      "browsers": ["bee0db11-9761-46a1-ab01-bacd73925b4b", "b93d2a26-02a3-432a-88bc-0265c56421b9"]
+    }
+  ]
+}

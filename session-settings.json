@@ -1,0 +1,26 @@
+{
+  "permissions": {
+    "allow": [
+      "Read",
+      "Glob",
+      "Grep",
+      "Edit",
+      "Write",
+      "PowerShell",
+      "Skill",
+      "Agent",
+      "mcp__claude-in-chrome"
+    ],
+    "deny": [
+      "AskUserQuestion",
+      "PowerShell(git push*)",
+      "PowerShell(git reset --hard*)",
+      "PowerShell(git rebase*)",
+      "PowerShell(git clean*)",
+      "PowerShell(git commit --amend*)",
+      "PowerShell(git branch -D*)",
+      "PowerShell(git checkout -b*)",
+      "PowerShell(git switch*)"
+    ]
+  }
+}

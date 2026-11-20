@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AFK Deck</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+<style>
+:root {
+  --page: #0E1014; --header: #13161C; --panel: #161A21; --border: #262B36; --tile: #1C212A;
+  --text: #E7E9EE; --soft: #C9D1DD; --muted: #A3ABB9; --faint: #7F889A;
+  --accent: #4C9BFF; --accent-text: #0E1014; --running: #7DB8FF; --running-bg: #14243A;
+  --good: #5EE0A8; --good-bg: #12352A; --bad: #FF8F7A; --bad-bg: #3D1A16;
+  --banner-bad: #2A1512; --banner-bad-border: #5E2A22; --wait: #FFC266; --wait-bg: #3A2A10;
+  --logo: #FFB547;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    --page: #F4F6F9; --header: #FFFFFF; --panel: #FFFFFF; --border: #D9DEE7; --tile: #EEF1F5;
+    --text: #12151B; --soft: #2C3340; --muted: #4A5262; --faint: #5E6677;
+    --accent: #1F6FE0; --accent-text: #FFFFFF; --running: #1458B8; --running-bg: #E3EEFD;
+    --good: #0E6B45; --good-bg: #DDF5EA; --bad: #A8321E; --bad-bg: #FBE4DF;
+    --banner-bad: #FDF0ED; --banner-bad-border: #F0B9AE; --wait: #8A5A00; --wait-bg: #FDF1DA;
+    --logo: #C7820A;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--text); font: 14px/1.45 Inter, system-ui, sans-serif; }
+.mono { font-family: "JetBrains Mono", Consolas, monospace; }
+header { display: flex; align-items: center; gap: 12px; padding: 14px 24px; background: var(--header); border-bottom: 1px solid var(--border); }
+.mark { width: 26px; height: 26px; border-radius: 6px; background: var(--logo); display: grid; place-items: center; color: #13161C; font: 700 13px "Space Grotesk", sans-serif; }
+header h1 { margin: 0; font: 600 18px "Space Grotesk", sans-serif; }
+.ws { color: var(--muted); font-size: 13px; padding: 3px 10px; border: 1px solid var(--border); border-radius: 999px; }
+main { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 20px; padding: 20px 24px; max-width: 1280px; margin: 0 auto; }
+@media (max-width: 900px) { main { grid-template-columns: 1fr; padding: 16px; } header { padding: 12px 16px; } }
+.panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; }
+.banner { display: flex; align-items: center; gap: 16px; padding: 16px 18px; margin-bottom: 16px; flex-wrap: wrap; }
+.banner.bad { background: var(--banner-bad); border-color: var(--banner-bad-border); }
+.big { font: 600 22px "Space Grotesk", sans-serif; }
+.sub { color: var(--muted); font-size: 13px; }
+.grow { flex: 1; min-width: 200px; }
+button { height: 44px; padding: 0 20px; border: 0; border-radius: 8px; font: 600 14px Inter, sans-serif; cursor: pointer; background: var(--accent); color: var(--accent-text); }
+button:disabled { background: var(--tile); color: var(--faint); cursor: not-allowed; }
+.segs { display: flex; gap: 4px; margin-top: 8px; }
+.seg { display: block; height: 6px; width: 48px; border-radius: 3px; background: var(--tile); }
+table { width: 100%; border-collapse: collapse; }
+th { text-align: left; font-weight: 500; color: var(--faint); font-size: 12px; padding: 10px 14px; border-bottom: 1px solid var(--border); }
+td { padding: 10px 14px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+tr:last-child td { border-bottom: 0; }
+td.num { font: 500 13px "JetBrains Mono", monospace; color: var(--muted); width: 56px; }
+.badge { display: inline-block; padding: 3px 8px; border-radius: 5px; font: 600 11px "JetBrains Mono", monospace; letter-spacing: .03em; background: var(--tile); color: var(--soft); }
+.b-READY { background: var(--tile); color: var(--soft); }
+.b-RUNNING, .b-CHECKS { background: var(--running-bg); color: var(--running); }
+.b-BUILT, .b-HELD { background: var(--good-bg); color: var(--good); }
+.b-FAILED, .b-STOPPED { background: var(--bad-bg); color: var(--bad); }
+.why { display: block; margin-top: 4px; color: var(--bad); font-size: 12px; }
+.tick { width: 44px; height: 44px; display: grid; place-items: center; cursor: pointer; margin: -10px 0; }
+.tick input { width: 18px; height: 18px; accent-color: var(--accent); cursor: pointer; margin: 0; }
+.side h2 { margin: 0; padding: 14px 16px; font: 600 14px "Space Grotesk", sans-serif; border-bottom: 1px solid var(--border); }
+.side .body { padding: 14px 16px; }
+.side + .side { margin-top: 16px; }
+.tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 12px 0; }
+.tile { background: var(--tile); border-radius: 8px; padding: 10px 12px; }
+.tile .k { color: var(--faint); font-size: 12px; }
+.tile .v { font: 600 18px "Space Grotesk", sans-serif; }
+.checks { list-style: none; margin: 0 0 12px; padding: 0; }
+.checks li { display: flex; gap: 8px; padding: 3px 0; font-size: 13px; }
+.ok { color: var(--good); } .no { color: var(--bad); }
+.reply { white-space: pre-wrap; background: var(--tile); border-radius: 8px; padding: 12px; max-height: 420px; overflow: auto; font-size: 13px; color: var(--soft); margin: 0; }
+.empty { color: var(--faint); }
+</style>
+</head>
+<body>
+<header>
+  <div class="mark" aria-hidden="true">A</div>
+  <h1>AFK Deck</h1>
+  <span class="ws" id="ws"></span>
+</header>
+<main>
+  <section>
+    <div class="panel banner" id="banner"></div>
+    <div class="panel"><table>
+      <thead><tr><th>#</th><th>Ticket</th><th>State</th><th>Build</th><th id="lastcol">Time</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table></div>
+  </section>
+  <aside id="side"></aside>
+</main>
+<script>
+let S = null, ticked = null, starting = false;
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+function dur(sec) {
+  sec = Math.max(0, Math.round(sec));
+  const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), s = sec % 60;
+  return h ? `${h}h ${m}m` : m ? `${m}m ${s}s` : `${s}s`;
+}
+const since = t => (Date.now() - new Date(t)) / 1000;
+const clock = t => new Date(t).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
+
+function render() {
+  if (!S) return;
+  $("ws").textContent = S.workspace;
+  const ready = S.tickets.filter(t => !t.in_run);
+  const inRun = S.tickets.filter(t => t.in_run);
+  if (ticked && !ready.some(t => t.number === ticked)) ticked = null;
+  const b = $("banner");
+  if (S.running) {
+    const built = inRun.filter(t => t.badge === "BUILT" || t.badge === "HELD").length;
+    b.className = "panel banner";
+    b.innerHTML = `<div class="grow"><div class="big">${built} of ${inRun.length} built</div>
+      <div class="segs">${inRun.map(t => `<span class="seg b-${t.badge}"></span>`).join("")}</div>
+      <div class="sub">Started ${clock(S.run.started)} · <span class="mono">${dur(since(S.run.started))}</span> so far</div></div>`;
+  } else {
+    const n = ticked ? 1 : 0;
+    b.className = "panel banner";
+    b.innerHTML = `<div class="grow"><div class="big">${ready.length} ticket${ready.length === 1 ? "" : "s"} ready</div>
+      <div class="sub">One ticket per Start</div></div>
+      <button id="start" ${n && !starting ? "" : "disabled"}>Start ${n} ticket${n === 1 ? "" : "s"}</button>`;
+    $("start").onclick = start;
+  }
+  $("lastcol").textContent = S.running || inRun.length ? "Time" : "Blocked by";
+  $("rows").innerHTML = S.tickets.map(t => {
+    let time = "";
+    if (t.seconds != null) time = dur(t.seconds);
+    else if (t.badge === "RUNNING" || t.badge === "CHECKS") time = dur(since(t.started));
+    else if (!t.in_run) {
+      const by = t.blocked_by && t.blocked_by.length ? t.blocked_by.join(", ") : "";
+      time = inRun.length ? (by ? "after " + by : "") : (by || "none");
+    }
+    const why = t.badge === "FAILED" ? `<span class="why">${esc(t.failed.join(", "))}</span>` : "";
+    const tick = t.in_run ? "" : `<label class="tick" title="Build ${t.number}"><input type="checkbox" data-n="${t.number}" ${ticked === t.number ? "checked" : ""} ${S.running ? "disabled" : ""} aria-label="Build ${t.number}"></label>`;
+    return `<tr data-ticket="${t.number}"><td class="num">${t.number}</td><td>${esc(t.title)}</td>
+      <td><span class="badge b-${t.badge}" data-state>${t.badge}</span>${why}</td><td>${tick}</td><td class="mono">${esc(time)}</td></tr>`;
+  }).join("") || `<tr><td colspan="5" class="empty">No ready tickets</td></tr>`;
+  document.querySelectorAll("input[data-n]").forEach(i => i.onchange = () => { ticked = i.checked ? i.dataset.n : null; render(); });
+  renderSide(inRun);
+}
+
+function renderSide(inRun) {
+  const cur = inRun.find(t => t.badge === "RUNNING" || t.badge === "CHECKS");
+  if (S.running && cur) {
+    $("side").innerHTML = `<div class="panel side"><h2>Now building</h2><div class="body">
+      <div class="big"><span class="mono">${cur.number}</span> ${esc(cur.title)}</div>
+      <div class="tiles"><div class="tile"><div class="k">So far</div><div class="v mono">${dur(since(cur.started))}</div></div>
+      <div class="tile"><div class="k">Stage</div><div class="v">${cur.badge === "CHECKS" ? "Checks" : "Session"}</div></div></div>
+      ${checkList(cur)}</div></div>`;
+    return;
+  }
+  const last = inRun[inRun.length - 1];
+  if (!last) { $("side").innerHTML = `<div class="panel side"><h2>Last run</h2><div class="body empty">No run yet</div></div>`; return; }
+  const stopped = S.run && S.run.stopped ? `<div class="sub no">Stopped: ${esc(S.run.stopped.why)}</div>` : "";
+  $("side").innerHTML = `<div class="panel side"><h2>Last run</h2><div class="body">
+      <div><span class="mono">${last.number}</span> ${esc(last.title)} <span class="badge b-${last.badge}">${last.badge}</span></div>
+      <div class="sub">${last.seconds != null ? "Took " + dur(last.seconds) : ""}</div>${stopped}
+      <div style="margin-top:12px">${checkList(last)}</div></div></div>
+    <div class="panel side"><h2>Latest reply</h2><div class="body">${last.reply ? `<pre class="reply" id="reply">${esc(last.reply)}</pre>` : `<span class="empty">No reply</span>`}</div></div>`;
+}
+
+const checkList = t => t.checks && t.checks.length ? `<ul class="checks">${t.checks.map(c =>
+  `<li><span class="${c.passed ? "ok" : "no"}">${c.passed ? "✓" : "✗"}</span><span>${esc(c.name)}${c.passed ? "" : ` <span class="sub">${esc(c.detail)}</span>`}</span></li>`).join("")}</ul>` : "";
+
+async function start() {
+  if (!ticked) return;
+  starting = true; render();
+  const r = await fetch("/api/start", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({tickets: [ticked]})});
+  starting = false;
+  if (r.ok) ticked = null;
+  await poll();
+}
+
+async function poll() {
+  try { S = await (await fetch("/api/state")).json(); render(); } catch (e) {}
+}
+poll();
+setInterval(poll, 2000);
+</script>
+</body>
+</html>
