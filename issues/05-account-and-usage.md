@@ -3,7 +3,7 @@
 # 05: The header shows the account and its 5-hour and weekly use
 
 **Category:** enhancement
-**Status:** ready-for-agent
+**Status:** built (unattended run, 2026-11-20)
 **Blocked by:** 01
 **Design:** `design.md`: The page (the header), Facts for the build (usage numbers, the login).
 **Target:** the canvas's header, every artboard.
@@ -23,3 +23,33 @@
 - [ ] After a `/login` to another account the header follows within a minute.
 
 ## Comments
+
+**Built, 2026-11-20 (unattended run, lane a).**
+
+- **What was built:**
+  - `deck\account.py`:
+    - `usage()` reads a `rate_limit_event` into the percent and reset time of the 5-hour and weekly windows. The percent is rounded down, so 100 means full.
+    - `Login` reads `oauthAccount.emailAddress` from `~/.claude.json`. It reads the file again only when its write time or size changes. A half-written file keeps the last account.
+  - The stream keeps its latest usage.
+  - The run record gets:
+    - an `account` event at the run's start, at each session start, and on any change. A watcher looks every 20 s while a run lasts.
+    - a `usage` event, with the account, when the numbers or the account change, and at least every 5 minutes otherwise.
+  - On a restart, `record.last_usage()` takes the newest `usage` event from the run record.
+  - `/api/state` carries `account` and `usage`.
+  - The header shows Logged in, then 5-hour and Weekly: a bar, the percent and "resets <time>". With no run it adds "seen <time>". At 100% the bar is in the wait color.
+  - Tests in `tests\test_account.py`, on made-up samples. 54 tests pass.
+- **Decided without Marvin (unattended run):**
+  1. **Another account's numbers are hidden.** The numbers last seen under another login are not shown under the new one: the bars say "not seen for this account" until that account's first session.
+  2. **When "seen" is written.** Unchanged usage is written to the run record at most every 5 minutes. A write on each event would mean dozens per session. Writing only on a change would leave the "seen" time stale.
+  3. **"Seen" at a run's start.** It stays on the header until the run's first `rate_limit_event`, so old numbers never look live.
+  4. **The account is not cut short.** The header shows the whole address.
+- **Proved by a real run here:**
+  - A run of sample ticket 01 recorded the account twice (run start, session start) and two `usage` events.
+  - That session hit a real 5-hour limit: the header showed 100% in the wait color (#FFC266) and the weekly bar at 67% in the accent color. The ticket failed its checks, which is ticket 07's to handle.
+  - After restarting the deck, with no run, the header showed the same numbers with "seen 10:52".
+  - A real `/login` happened at 10:53. The header then showed an account different from the one the run had recorded.
+- **Proved only on made-up samples:**
+  - The header following a login within a minute comes from the unit tests: the page asks every 2 s and the login is read again when the file changes.
+  - "Not seen for this account" was shown from a made-up `usage` event in `runs\`, removed after the check.
+- **Clicked** in Chrome on port 8767, on this PC's profiles: first `b93d2a26`, then `bee0db11` after the `/login`.
+- **What Marvin should click:** open the deck and check the header. Then `/login` to the other account: within a minute Logged in changes, and the bars say "not seen for this account" until a session runs there.

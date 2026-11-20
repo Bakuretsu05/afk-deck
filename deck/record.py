@@ -6,6 +6,7 @@ import datetime
 import json
 import os
 import sys
+import threading
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -43,13 +44,17 @@ def path(run, name):
     return os.path.join(RUNS, run, name)
 
 
+WRITING = threading.Lock()  # the run's thread and its login watcher both write events
+
+
 def event(run, kind, **fields):
     line = json.dumps({"t": now(), "event": kind, **fields}, ensure_ascii=False) + "\n"
 
     def write():
         with open(path(run, EVENTS), "a", encoding="utf-8") as f:
             f.write(line)
-    retry(write)
+    with WRITING:
+        retry(write)
 
 
 def write_text(run, name, text):
@@ -67,11 +72,26 @@ def read_text(run, name):
         return None
 
 
-def latest_run():
+def runs_newest_first():
     if not os.path.isdir(RUNS):
-        return None
+        return []
     runs = [d for d in os.listdir(RUNS) if os.path.isfile(path(d, EVENTS))]
-    return max(runs, key=lambda d: os.path.getmtime(path(d, EVENTS)), default=None)
+    return sorted(runs, key=lambda d: os.path.getmtime(path(d, EVENTS)), reverse=True)
+
+
+def latest_run():
+    return next(iter(runs_newest_first()), None)
+
+
+def last_usage():
+    """The last `usage` event of the newest run that has one, with `seen` its time; None if none has."""
+    for run in runs_newest_first():
+        found = [e for e in read_events(run) if e.get("event") == "usage"]
+        if found:
+            e = found[-1]
+            return {"five_hour": e.get("five_hour"), "seven_day": e.get("seven_day"),
+                    "account": e.get("account"), "seen": e.get("t")}
+    return None
 
 
 def read_events(run):

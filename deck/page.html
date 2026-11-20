@@ -33,6 +33,15 @@ header { display: flex; align-items: center; gap: 12px; padding: 14px 24px; back
 .mark { width: 26px; height: 26px; border-radius: 6px; background: var(--logo); display: grid; place-items: center; color: #13161C; font: 700 13px "Space Grotesk", sans-serif; }
 header h1 { margin: 0; font: 600 18px "Space Grotesk", sans-serif; }
 .ws { color: var(--muted); font-size: 13px; padding: 3px 10px; border: 1px solid var(--border); border-radius: 999px; }
+.hfacts { margin-left: auto; display: flex; align-items: center; gap: 24px; flex-wrap: wrap; }
+.hf .k { color: var(--faint); font-size: 11px; }
+.hf .v { color: var(--soft); font-size: 13px; }
+.meter { display: flex; align-items: center; gap: 8px; }
+.bar { width: 96px; height: 6px; border-radius: 3px; background: var(--tile); overflow: hidden; }
+.bar > i { display: block; height: 100%; background: var(--accent); }
+.bar.full > i { background: var(--wait); }
+.meter .pct { font: 500 13px "JetBrains Mono", monospace; color: var(--text); min-width: 38px; }
+.meter .pct.full { color: var(--wait); }
 main { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 20px; padding: 20px 24px; max-width: 1280px; margin: 0 auto; }
 @media (max-width: 1100px) { main { grid-template-columns: 1fr; padding: 16px; } header { padding: 12px 16px; } }
 .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; }
@@ -91,6 +100,11 @@ tr.out td.num, tr.out td.title { color: var(--faint); }
   <div class="mark" aria-hidden="true">A</div>
   <h1>AFK Deck</h1>
   <span class="ws" id="ws"></span>
+  <div class="hfacts">
+    <div class="hf"><div class="k">Logged in</div><div class="v mono" id="account">none</div></div>
+    <div class="hf" id="u-five_hour"></div>
+    <div class="hf" id="u-seven_day"></div>
+  </div>
 </header>
 <main>
   <section>
@@ -165,9 +179,33 @@ function runBar(inRun) {
     <div class="sub">${S.running ? "" : "Last run · "}Started ${clock(S.run.started)} · <span class="mono">${time}</span>${how ? " · " + how : ""}</div></div>`;
 }
 
+// The header's 5-hour and Weekly use: percent, a bar (the wait color at 100%) and the reset time; with no
+// run, when the numbers were seen.
+function stamp(t) {
+  const d = new Date(t), today = d.toDateString() === new Date().toDateString();
+  return today ? clock(d) : d.toLocaleDateString([], {weekday: "short"}) + " " + clock(d);
+}
+function header() {
+  $("account").textContent = S.account || "none";
+  // Numbers seen under another login are that account's, not this one's.
+  const other = S.usage && S.usage.account && S.usage.account !== S.account;
+  const u = other ? null : S.usage;
+  // Live only once this run has seen them; until then they show when they were seen.
+  const live = u && u.seen && S.running && S.run && new Date(u.seen) >= new Date(S.run.started);
+  for (const [key, name] of [["five_hour", "5-hour"], ["seven_day", "Weekly"]]) {
+    const w = u && u[key];
+    const seen = u && u.seen && !live ? ` · seen ${stamp(u.seen)}` : "";
+    $("u-" + key).innerHTML = !w ? `<div class="k">${name}</div><div class="v empty">${other ? "not seen for this account" : "not seen yet"}</div>` :
+      `<div class="k">${name} · resets <span class="mono">${stamp(w.resets * 1000)}</span>${seen}</div>
+       <div class="meter"><span class="bar${w.percent >= 100 ? " full" : ""}"><i style="width:${Math.min(100, w.percent)}%"></i></span>
+       <span class="pct${w.percent >= 100 ? " full" : ""}" id="pct-${key}">${w.percent}%</span></div>`;
+  }
+}
+
 function render() {
   if (!S) return;
   $("ws").textContent = S.workspace;
+  header();
   const inRun = S.tickets.filter(t => t.in_run);
   const views = new Map(S.tickets.map(t => [t.number, view(t)]));
   runBar(inRun);

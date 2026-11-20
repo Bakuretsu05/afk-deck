@@ -7,13 +7,15 @@ import sys
 import threading
 import time
 
-from deck import checks, record, stream, tickets
+from deck import account, checks, record, stream, tickets
 
 # Markers that make this PC's app control deny a `claude` started from inside another (exit 400, a popup).
 CLEARED = ("AI_AGENT", "__PM_AI_MONITORED", "CLAUDECODE", "CLAUDE_PID")
 CLEARED_PREFIX = "CLAUDE_CODE_"
 SESSION_SETTINGS = os.path.join(record.ROOT, "session-settings.json")
 TOO_LONG = 8 * 3600  # seconds on one ticket before its session tree is ended and the run stops
+LOGIN_CHECK_SECONDS = 20  # between looks at the login while a run lasts
+USAGE_EVERY = 300  # seconds: unchanged usage is still written this often, to keep its seen time
 
 
 def session_env():
@@ -58,6 +60,37 @@ class Runner:
         self.waiting = set()  # this run's tickets not started yet, ticked on
         self.left_out = set()  # this run's tickets ticked off before they started
         self.ticks = {}  # a not yet started ticket's Review and Clicks ticks: {nn: {"review": bool, "clicks": bool}}
+        self.login = account.Login()
+        self.account = None  # the account last written to this run's record
+        self.noting = threading.Lock()  # the run's thread and its login watcher both note the account
+        self.usage = record.last_usage()  # the header's 5-hour and weekly use, its account and when seen
+        self.usage_written = float("-inf")  # when usage was last written to the run record (monotonic)
+
+    def note_account(self, run, force=False):
+        """Writes the current account to the run record when it changed (or always, at a session's start)."""
+        with self.noting:
+            now = self.login.current()
+            if force or now != self.account:
+                self.account = now
+                record.event(run, "account", account=now)
+
+    def note_usage(self, run, u):
+        """Keeps a session's latest 5-hour and weekly use, seen now, for the header; writes it to the run
+        record when the numbers or the account changed, or every USAGE_EVERY seconds so a restart knows
+        when they were last seen."""
+        if not u:
+            return
+        who, t = self.login.current(), time.monotonic()
+        old = self.usage or {}
+        changed = old.get("account") != who or any(old.get(k) != u[k] for k in account.WINDOWS)
+        if changed or t - self.usage_written >= USAGE_EVERY:
+            record.event(run, "usage", account=who, **u)
+            self.usage_written = t
+        self.usage = {**u, "account": who, "seen": record.now()}
+
+    def _watch_login(self, run, done):
+        while not done.wait(LOGIN_CHECK_SECONDS):
+            self.note_account(run)
 
     @property
     def busy(self):
@@ -103,9 +136,13 @@ class Runner:
 
     def _run(self, run, numbers, review_off=(), clicks_off=()):
         keep_awake(True)
+        done = threading.Event()
         try:
             record.event(run, "run started", workspace=self.ws["name"], tickets=numbers,
                          review_off=list(review_off), clicks_off=list(clicks_off))
+            self.account = None
+            self.note_account(run)
+            threading.Thread(target=self._watch_login, args=(run, done), daemon=True).start()
             text = checks.run_check(self.ws)
             record.write_text(run, "baseline-check.txt", text)
             base = checks.read(self.ws, text)
@@ -141,6 +178,7 @@ class Runner:
         except Exception as e:  # the run stops, the program and the page stay up
             record.event(run, "run stopped", why=f"{type(e).__name__}: {e}")
         finally:
+            done.set()
             keep_awake(False)
             with self.lock:
                 self.run = None
@@ -213,6 +251,7 @@ class Runner:
                                      stdout=subprocess.PIPE, stderr=err or subprocess.DEVNULL,
                                      creationflags=checks.NO_WINDOW)
             record.event(run, "session started", ticket=nn, pid=p.pid, prompt=text)
+            self.note_account(run, force=True)
 
             def end_it():
                 too_long.set()
@@ -226,7 +265,9 @@ class Runner:
                 if out:
                     out.write(line + "\n")
                     out.flush()
-                stream.read_line(s, line)
+                obj = stream.read_line(s, line)
+                if obj and obj.get("type") == "rate_limit_event":
+                    self.note_usage(run, s.usage)
             return p.wait(), s, too_long.is_set()
         finally:
             if timer:

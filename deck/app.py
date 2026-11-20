@@ -42,6 +42,8 @@ def state(ws, runner):
         "rules": ws.get("rules", ""),
         "check": " ".join(os.path.basename(c) if i == 0 else c for i, c in enumerate(check)),
         "running": runner.busy,
+        "account": runner.login.current(),
+        "usage": runner.usage,
         "run": {"id": run_id, "started": run["started"], "finished": run["finished"],
                 "stopped": run["stopped"]} if run else None,
         "tickets": sorted(rows.values(), key=lambda r: int(r["number"])),

@@ -2,12 +2,15 @@
 import json
 from dataclasses import dataclass
 
+from deck import account
+
 
 @dataclass
 class Stream:
     session_id: str = None
     reply: str = None
     is_error: bool = False
+    usage: dict = None  # the latest rate_limit_event's windows (account.usage)
 
 
 def read_line(s, raw):
@@ -23,6 +26,9 @@ def read_line(s, raw):
     if obj.get("type") == "result":
         s.reply = obj.get("result")
         s.is_error = bool(obj.get("is_error"))
+    u = account.usage(obj)
+    if u:
+        s.usage = u
     return obj
 
 
