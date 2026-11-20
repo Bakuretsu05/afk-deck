@@ -82,8 +82,20 @@ tr.out td.num, tr.out td.title { color: var(--faint); }
 .checks { list-style: none; margin: 0 0 12px; padding: 0; }
 .checks li { display: flex; gap: 8px; padding: 3px 0; font-size: 13px; }
 .ok { color: var(--good); } .no { color: var(--bad); }
-.reply { white-space: pre-wrap; background: var(--tile); border-radius: 8px; padding: 12px; max-height: 420px; overflow: auto; font-size: 13px; color: var(--soft); margin: 0; }
+.reply { white-space: pre-wrap; background: var(--tile); border-radius: 8px; padding: 12px; max-height: 240px; overflow: auto; font-size: 13px; color: var(--soft); margin: 0; }
 .empty { color: var(--faint); }
+a.button { display: inline-flex; align-items: center; height: 44px; padding: 0 20px; margin-top: 10px; border-radius: 8px; font: 600 14px Inter, sans-serif; text-decoration: none; background: var(--tile); color: var(--text); border: 1px solid var(--border); }
+a.button:hover { border-color: var(--accent); }
+.stages { list-style: none; margin: 14px 0 0; padding: 0; }
+.st { display: grid; grid-template-columns: 14px 1fr auto; align-items: center; gap: 10px; padding: 5px 0; font-size: 13px; }
+.st .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--border); }
+.st.done .dot { background: var(--good); } .st.done { color: var(--soft); }
+.st.now .dot { background: var(--running); box-shadow: 0 0 0 3px var(--running-bg); } .st.now { color: var(--running); font-weight: 600; }
+.st.todo, .st.passed { color: var(--faint); }
+.st .t { font-size: 12px; }
+.acct { font-size: 13px !important; overflow-wrap: anywhere; }
+.toolline { display: flex; gap: 8px; align-items: baseline; margin: 4px 0 12px; font-size: 12px; color: var(--soft); min-width: 0; }
+.toolline .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 </style>
 </head>
 <body>
@@ -238,12 +250,17 @@ function thisRun(views) {
 function renderSide(inRun, views) {
   const before = S.running ? "" : thisRun(views);
   const cur = inRun.find(t => t.badge === "RUNNING");
+  const replied = inRun.filter(t => t.finished && t.reply).sort((a, b) => new Date(a.finished) - new Date(b.finished));
   if (S.running && cur) {
+    const tool = cur.tool ? `<div class="toolline" id="tool"><span class="badge">${esc(cur.tool.name)}</span><span class="mono">${esc(cur.tool.text)}</span></div>`
+      : `<div class="toolline empty" id="tool">No tool called yet</div>`;
     $("side").innerHTML = `<div class="panel side"><h2>Now building</h2><div class="body">
       <div class="big"><span class="mono">${cur.number}</span> ${esc(cur.title)}</div>
-      <div class="tiles"><div class="tile"><div class="k">So far</div><div class="v mono">${dur(since(cur.started))}</div></div>
-      <div class="tile"><div class="k">Started</div><div class="v mono">${clock(cur.started)}</div></div></div>
-      ${checkList(cur)}</div></div>`;
+      ${stageList(cur)}
+      <div class="tiles three"><div class="tile"><div class="k">So far</div><div class="v mono" id="sofar">${dur(since(cur.started))}</div></div>
+      <div class="tile"><div class="k">Sessions</div><div class="v mono" id="sessions">${cur.sessions || 1}</div></div>
+      <div class="tile"><div class="k">Account</div><div class="v acct" id="account">${cur.account ? esc(cur.account) : '<span class="empty">not read</span>'}</div></div></div>
+      ${tool}${checkList(cur)}</div></div>` + latestReply(replied[replied.length - 1]);
     return;
   }
   const ran = inRun.filter(t => t.started || ["SKIPPED", "STOPPED"].includes(t.badge));
@@ -253,8 +270,35 @@ function renderSide(inRun, views) {
   $("side").innerHTML = before + `<div class="panel side"><h2>Last run</h2><div class="body">
       <div><span class="mono">${last.number}</span> ${esc(last.title)} <span class="badge ${cls(last.badge)}">${last.badge}</span></div>
       <div class="sub">${last.seconds != null ? "Took " + dur(last.seconds) : ""}</div>${stopped}
-      <div style="margin-top:12px">${checkList(last)}</div></div></div>
-    <div class="panel side"><h2>Latest reply</h2><div class="body">${last.reply ? `<pre class="reply" id="reply">${esc(last.reply)}</pre>` : `<span class="empty">No reply</span>`}</div></div>`;
+      <div style="margin-top:12px">${checkList(last)}</div></div></div>` + latestReply(last);
+}
+
+// The stages a ticket goes through, each with the time spent in it: a passed one up to the next stage
+// reached, the current one up to now (or until the ticket finished). One never reached shows no time.
+function stageList(t) {
+  const STAGES = S.stages;
+  const at = new Map((t.stages || []).map(s => [s.stage, s.t]));
+  const reached = STAGES.filter(s => at.has(s));
+  const curStage = reached[reached.length - 1];
+  return `<ol class="stages" id="stages">${STAGES.map(s => {
+    if (!at.has(s)) {
+      const passed = reached.some(r => STAGES.indexOf(r) > STAGES.indexOf(s));
+      return `<li class="st ${passed ? "passed" : "todo"}" data-stage="${s}"><span class="dot"></span><span>${s}</span><span class="mono t">${passed ? "skipped" : ""}</span></li>`;
+    }
+    const next = reached[reached.indexOf(s) + 1];
+    const end = next ? new Date(at.get(next)) : t.finished ? new Date(t.finished) : Date.now();
+    const now = s === curStage && !t.finished;
+    return `<li class="st ${now ? "now" : "done"}" data-stage="${s}"${now ? ' aria-current="step"' : ""}><span class="dot"></span><span>${s}</span><span class="mono t">${dur((end - new Date(at.get(s))) / 1000)}</span></li>`;
+  }).join("")}</ol>`;
+}
+
+// The last finished ticket's reply, cut short, with Open in full for the whole of it.
+function latestReply(t) {
+  const body = !t || !t.reply ? `<span class="empty">No reply yet</span>`
+    : `<div class="sub" style="margin-bottom:8px"><span class="mono">${t.number}</span> ${esc(t.title)}</div>
+       <pre class="reply" id="reply">${esc(t.reply)}${t.reply_cut ? "…" : ""}</pre>
+       <a class="button" id="open-reply" href="/reply/${encodeURIComponent(S.run.id)}/${encodeURIComponent(t.number)}" target="_blank" rel="noopener">Open in full</a>`;
+  return `<div class="panel side"><h2>Latest reply</h2><div class="body">${body}</div></div>`;
 }
 
 const checkList = t => t.checks && t.checks.length ? `<ul class="checks">${t.checks.map(c =>

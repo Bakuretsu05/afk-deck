@@ -58,6 +58,7 @@ class Runner:
         self.waiting = set()  # this run's tickets not started yet, ticked on
         self.left_out = set()  # this run's tickets ticked off before they started
         self.ticks = {}  # a not yet started ticket's Review and Clicks ticks: {nn: {"review": bool, "clicks": bool}}
+        self.live = None  # the running session's ticket and latest tool line: {"ticket": nn, "tool": {...}}
 
     @property
     def busy(self):
@@ -144,7 +145,7 @@ class Runner:
             keep_awake(False)
             with self.lock:
                 self.run = None
-                self.waiting, self.left_out, self.ticks = set(), set(), {}
+                self.waiting, self.left_out, self.ticks, self.live = set(), set(), {}, None
 
     def _ticket(self, run, ticket, base, ticks):
         """Builds and checks one ticket under its Review and Clicks ticks; returns its state and, if the
@@ -164,6 +165,7 @@ class Runner:
             why = f"{nn} ran too long ({TOO_LONG // 3600} hours)" if TOO_LONG >= 3600 else f"{nn} ran too long ({TOO_LONG} s)"
             record.event(run, "ticket finished", ticket=nn, state="STOPPED", failed=["Ran too long"], seconds=seconds)
             return "STOPPED", why
+        record.event(run, "stage", ticket=nn, stage="Checks")
 
         results = []
 
@@ -213,6 +215,9 @@ class Runner:
                                      stdout=subprocess.PIPE, stderr=err or subprocess.DEVNULL,
                                      creationflags=checks.NO_WINDOW)
             record.event(run, "session started", ticket=nn, pid=p.pid, prompt=text)
+            record.event(run, "stage", ticket=nn, stage=s.stage)
+            with self.lock:
+                self.live = {"ticket": nn, "tool": None}
 
             def end_it():
                 too_long.set()
@@ -226,7 +231,12 @@ class Runner:
                 if out:
                     out.write(line + "\n")
                     out.flush()
+                stage = s.stage
                 stream.read_line(s, line)
+                if s.stage != stage:
+                    record.event(run, "stage", ticket=nn, stage=s.stage)
+                with self.lock:
+                    self.live = {"ticket": nn, "tool": s.tool}
             return p.wait(), s, too_long.is_set()
         finally:
             if timer:

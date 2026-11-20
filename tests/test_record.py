@@ -27,6 +27,24 @@ class FoldEvents(unittest.TestCase):
         self.assertEqual(run["tickets"]["01"]["state"], "RUNNING")
         self.assertIsNone(run["finished"])
 
+    def test_stages_with_their_times_never_going_back(self):
+        run = record.fold([
+            {"t": "a", "event": "run started", "tickets": ["01"]},
+            {"t": "b", "event": "ticket started", "ticket": "01", "title": "A"},
+            {"t": "b", "event": "session started", "ticket": "01"},
+            {"t": "b", "event": "stage", "ticket": "01", "stage": "Reading"},
+            {"t": "c", "event": "stage", "ticket": "01", "stage": "Building"},
+            {"t": "d", "event": "session started", "ticket": "01"},  # carried on: a new reader starts at Reading
+            {"t": "d", "event": "stage", "ticket": "01", "stage": "Reading"},
+            {"t": "e", "event": "stage", "ticket": "01", "stage": "Committing"},
+            {"t": "f", "event": "stage", "ticket": "01", "stage": "Building"},
+            {"t": "g", "event": "stage", "ticket": "01", "stage": "Checks"},
+        ])
+        t = run["tickets"]["01"]
+        self.assertEqual(t["stages"], [{"stage": "Reading", "t": "b"}, {"stage": "Building", "t": "c"},
+                                       {"stage": "Committing", "t": "e"}, {"stage": "Checks", "t": "g"}])
+        self.assertEqual(t["sessions"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

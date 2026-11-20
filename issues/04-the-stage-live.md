@@ -3,7 +3,7 @@
 # 04: Now building shows the stage and the latest step, live
 
 **Category:** enhancement
-**Status:** ready-for-agent
+**Status:** built (unattended run, 2026-11-20)
 **Blocked by:** 01
 **Design:** `design.md`: A ticket's session (Stages), The seven states (Running).
 **Target:** the canvas's `Main` artboard, the Now building panel.
@@ -19,9 +19,49 @@
 
 ## Acceptance criteria
 
-- [ ] `unittest` on a made-up stream: the stages come out in order and never go back, and the latest
+- [x] `unittest` on a made-up stream: the stages come out in order and never go back, and the latest
       tool line is right.
-- [ ] On a sample run the page moves through the stages without a reload.
-- [ ] Open in full shows the whole reply.
+- [x] On a sample run the page moves through the stages without a reload.
+- [x] Open in full shows the whole reply.
 
 ## Comments
+
+### Built (unattended run, 2026-11-20)
+
+- **What was built:** the stream reader (`deck\stream.py`) now reads the stage and the latest tool
+  line from each `tool_use`. Building: the first Edit or Write. Reviewing: a `Skill` call to
+  `code-review`. Clicking: the first `mcp__claude-in-chrome__` call. Committing: a Bash or PowerShell
+  `git commit` (`git -C "<dir>" commit` counts too). It never goes back. The runner records a
+  `stage` event each time the stage moves (Reading at session start, Checks once the session ends),
+  and `record.fold` keeps each ticket's stages with their times. It drops any event that would go
+  back, so a carried-on session starting at Reading again cannot go back either. Now building shows
+  the number and title, the six stages with the time in each (the current one live, a passed-over
+  one `skipped`), the So far, Sessions and Account tiles, and the latest tool line (tool name as a
+  badge, then its description, command or file). Latest reply shows the last finished ticket's
+  reply during a run and after it, cut to 1200 characters, with **Open in full**
+  (`/reply/<run>/<NN>`, a page holding the whole reply). 22 new tests (60 in all).
+- **Clicked in Chrome** (this PC's `b93d2a26`), two real runs on the sample workspace:
+  1. 01 and 03 started by clicking Start. With no reload (the page's load time did not change), a
+     watcher in the page saw `01 Reading, 01 Building, 01 Committing, 03 Reading, 03 Building,
+     03 Committing`. The tool line changed 13 times. While 03 ran, Latest reply showed 01's reply.
+     Open in full on 03's reply opened its own tab holding all of it (436 characters; the file has
+     440 bytes with CRLFs). The run record has Reading, Building, Committing, Checks for both.
+  2. After the review fixes, 99 alone: `99 Reading, 99 Building, 99 Committing, 99 Checks`, with
+     Reviewing and Clicking shown `skipped` (the sample's rules forbid both), then "1 of 1 built".
+- **Not shown on a real run:** Reviewing and Clicking. The sample sessions do neither, so those two
+  stages are proved only by the made-up stream in `tests\test_stream.py`. A reply longer than 1200
+  characters is proved by `tests\test_reply.py` only; the sample's replies are shorter.
+- **Decided without Marvin (unattended run):**
+  1. Building also counts MultiEdit and NotebookEdit. Reviewing is a `Skill` call whose name ends
+     in `code-review` (with or without a plugin prefix).
+  2. A git commit the session tried but was denied still moves the stage to Committing. The stage
+     follows what the session tries, not what git did.
+  3. The latest tool line is held in memory only. After a program restart it is empty until the
+     next tool call (ticket 10 rebuilds from the record). The stages come from the record.
+  4. The Account tile shows `not read` until 05 fills it in.
+  5. The page asks for the state every 2 s (unchanged). On the sample, Checks lasted under a second,
+     so the page can miss it there; the run record always has it.
+- **What to click:** `python\python.exe -B make-sample.py`, then `afk-deck.bat out\sample-settings.json`.
+  Tick only 01 and 03, then click Start 2 tickets. Without reloading, watch Now building move from
+  Reading to Building to Committing, the time grow on the current stage, and the tool line change.
+  When 01 finishes, its reply appears under Latest reply. Click Open in full.

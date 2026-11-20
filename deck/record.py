@@ -8,6 +8,8 @@ import os
 import sys
 import time
 
+from deck.stream import STAGES
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RUNS = os.path.join(ROOT, "runs")
 EVENTS = "events.jsonl"
@@ -98,7 +100,8 @@ def fold(events):
                 run["order"].append(n)
         elif kind == "ticket started":
             t = run["tickets"].setdefault(nn, {"review": True, "clicks": True})
-            t.update(state="RUNNING", title=e.get("title"), file=e.get("file"), started=e["t"], checks=[])
+            t.update(state="RUNNING", title=e.get("title"), file=e.get("file"), started=e["t"], checks=[],
+                     stages=[], sessions=0)
             for k in ("review", "clicks"):  # the ticks it was started with, locked from here
                 if k in e:
                     t[k] = e[k]
@@ -113,6 +116,13 @@ def fold(events):
             run["tickets"].setdefault(nn, {}).update(
                 state="SKIPPED" if kind == "ticket skipped" else "STOPPED",
                 title=e.get("title"), failed=[e.get("why", "")], finished=e["t"])
+        elif kind == "session started" and nn in run["tickets"]:
+            t = run["tickets"][nn]
+            t["sessions"] = t.get("sessions", 0) + 1
+        elif kind == "stage" and nn in run["tickets"] and e.get("stage") in STAGES:
+            stages = run["tickets"][nn].setdefault("stages", [])
+            if not stages or STAGES.index(e["stage"]) > STAGES.index(stages[-1]["stage"]):  # never back
+                stages.append({"stage": e["stage"], "t": e["t"]})
         elif kind == "session ended":
             run["tickets"][nn].update(reply_file=e.get("reply_file"), exit=e.get("exit"))
         elif kind == "check":
