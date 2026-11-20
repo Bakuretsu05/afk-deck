@@ -333,6 +333,8 @@ foreach ($t in $files) {
             $ask = if ($session) { @('--resume', $session, '-p', (Quote $carryOn)) }
                    else { @('-p', (Quote $prompt), '--name', (Quote "afk-deck build ticket $nn")) }
             $argLine = ($ask + @(
+                # Marvin, 2026-11-20: "make sure to use Opus 5.5 <medium> on everything".
+                '--model', 'claude-opus-5-5', '--effort', 'medium',
                 '--permission-mode', 'dontAsk',
                 '--permission-prompts', 'none',
                 '--settings', (Quote $settings),
