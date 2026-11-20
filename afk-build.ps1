@@ -55,7 +55,9 @@ if ($Detach) {
     if ($Adopt)  { $args2 += @('-Adopt', $Adopt) }
     if ($Before) { $args2 += @('-Before', ($Before -join ',')) }
     New-Item -ItemType Directory -Force $Logs | Out-Null
-    $console = Join-Path $Logs 'console.txt'   # what the hidden runner prints, errors included
+    # What the hidden runner prints, errors included. One file per start: a session started by an
+    # earlier runner inherits that runner's handle on its file, so an adopting runner could not open it.
+    $console = Join-Path $Logs ('console-' + (Get-Date -Format 'HHmmss') + '.txt')
     $startup = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0 }
     $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
         CommandLine = 'cmd.exe /c powershell.exe ' + ($args2 -join ' ') + ' >> "' + $console + '" 2>&1'
