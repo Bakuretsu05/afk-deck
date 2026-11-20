@@ -1,4 +1,5 @@
-"""One run: the check's baseline, then per ticket a fresh `claude -p` session and the five checks."""
+"""One run: the check's baseline, then per ticked ticket, in number order, a fresh `claude -p` session
+and the five checks. A failed check, a blocker not built or a ticket that ran too long stops the run."""
 import ctypes
 import os
 import subprocess
@@ -12,6 +13,7 @@ from deck import checks, record, stream, tickets
 CLEARED = ("AI_AGENT", "__PM_AI_MONITORED", "CLAUDECODE", "CLAUDE_PID")
 CLEARED_PREFIX = "CLAUDE_CODE_"
 SESSION_SETTINGS = os.path.join(record.ROOT, "session-settings.json")
+TOO_LONG = 8 * 3600  # seconds on one ticket before its session tree is ended and the run stops
 
 
 def session_env():
@@ -34,11 +36,19 @@ def keep_awake(on):
         ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS | (ES_SYSTEM_REQUIRED if on else 0))
 
 
+def kill_tree(pid):
+    """Ends a process and every process it started."""
+    subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True,
+                   stdin=subprocess.DEVNULL, creationflags=checks.NO_WINDOW)
+
+
 class Runner:
     def __init__(self, ws):
         self.ws = ws
         self.lock = threading.Lock()
         self.run = None  # the run this program is working on, None when idle
+        self.waiting = set()  # this run's tickets not started yet, ticked on
+        self.left_out = set()  # this run's tickets ticked off before they started
 
     @property
     def busy(self):
@@ -49,8 +59,28 @@ class Runner:
             if self.run:
                 return None
             self.run = record.new_run()
-        threading.Thread(target=self._run, args=(self.run, list(numbers)), daemon=True).start()
+            self.waiting, self.left_out = set(numbers), set()
+        threading.Thread(target=self._run, args=(self.run, tickets.run_order(numbers)), daemon=True).start()
         return self.run
+
+    def set_build(self, nn, on):
+        """A waiting ticket's Build tick during the run; False once it has started or is not in the run."""
+        with self.lock:
+            if not self.run or nn not in self.waiting | self.left_out:
+                return False
+            (self.waiting if on else self.left_out).add(nn)
+            (self.left_out if on else self.waiting).discard(nn)
+            record.event(self.run, "build tick", ticket=nn, on=on)
+            return True
+
+    def _take(self, nn):
+        """Takes a ticket off the waiting list as its turn comes; False if it was left out."""
+        with self.lock:
+            if nn in self.left_out:
+                self.left_out.discard(nn)
+                return False
+            self.waiting.discard(nn)
+            return True
 
     def _run(self, run, numbers):
         keep_awake(True)
@@ -61,30 +91,57 @@ class Runner:
             base = checks.read(self.ws, text)
             record.event(run, "baseline", failing=base.failing, summary=base.summary)
             folder = os.path.join(self.ws["repo"], self.ws["tickets"])
+            skipped = set()
             for nn in numbers:
-                match = [t for t in tickets.list_tickets(folder) if t.number == nn]
-                if not match:
+                if not self._take(nn):
+                    continue
+                now = {t.number: t for t in tickets.list_tickets(folder)}
+                if nn not in now:
                     record.event(run, "run stopped", why=f"ticket {nn} not found")
                     return
-                self._ticket(run, match[0], base)
+                ticket = now[nn]
+                verdict, blocker = tickets.gate(ticket.blocked_by, {n: t.status for n, t in now.items()}, skipped)
+                if verdict == "skip":
+                    skipped.add(nn)
+                    record.event(run, "ticket skipped", ticket=nn, title=ticket.title, blocker=blocker,
+                                 why=f"blocked by {blocker}, " + ("skipped" if blocker in skipped else "held"))
+                    continue
+                if verdict == "stop":
+                    status = now[blocker].status if blocker in now else "no such ticket"
+                    why = f"{nn} is blocked by {blocker}, not built ({status})"
+                    record.event(run, "ticket blocked", ticket=nn, title=ticket.title, blocker=blocker, why=why)
+                    record.event(run, "run stopped", why=why)
+                    return
+                state, why = self._ticket(run, ticket, base)
+                if why:
+                    record.event(run, "run stopped", why=why)
+                    return
             record.event(run, "run finished")
         except Exception as e:  # the run stops, the program and the page stay up
             record.event(run, "run stopped", why=f"{type(e).__name__}: {e}")
         finally:
             keep_awake(False)
-            self.run = None
+            with self.lock:
+                self.run = None
+                self.waiting, self.left_out = set(), set()
 
     def _ticket(self, run, ticket, base):
+        """Builds and checks one ticket; returns its state and, if the run must stop, why."""
         repo, nn = self.ws["repo"], ticket.number
         began = time.monotonic()
         old_head, dirty_before = checks.head(repo), checks.dirty(repo)
         record.event(run, "ticket started", ticket=nn, title=ticket.title, file=ticket.file,
                      status=ticket.status, head=old_head)
 
-        exit_code, s = self._session(run, ticket)
+        exit_code, s, too_long = self._session(run, ticket)
         record.write_text(run, f"{nn}-reply.md", s.reply or "")
         record.event(run, "session ended", ticket=nn, exit=exit_code, session_id=s.session_id,
                      is_error=s.is_error, reply_file=f"{nn}-reply.md")
+        seconds = round(time.monotonic() - began)
+        if too_long:
+            why = f"{nn} ran too long ({TOO_LONG // 3600} hours)" if TOO_LONG >= 3600 else f"{nn} ran too long ({TOO_LONG} s)"
+            record.event(run, "ticket finished", ticket=nn, state="STOPPED", failed=["Ran too long"], seconds=seconds)
+            return "STOPPED", why
 
         results = []
 
@@ -113,30 +170,44 @@ class Runner:
         state = "FAILED" if failed else ("HELD" if after.status.startswith("held") else "BUILT")
         record.event(run, "ticket finished", ticket=nn, state=state, failed=failed,
                      seconds=round(time.monotonic() - began))
+        return state, (f"{nn} failed its checks: {', '.join(failed)}" if failed else None)
 
     def _session(self, run, ticket):
+        """Runs the ticket's session; returns its exit code, its stream and whether it ran too long."""
         nn = ticket.number
         empty = record.path(run, "empty-stdin.txt")
         record.write_text(run, "empty-stdin.txt", "")
         cmd = [claude_exe(), "-p", prompt(self.ws, ticket), "--permission-mode", "dontAsk",
                "--settings", SESSION_SETTINGS, "--chrome", "--output-format", "stream-json", "--verbose"]
         s = stream.Stream()
+        too_long = threading.Event()
         out = record.retry(lambda: open(record.path(run, f"{nn}-session.jsonl"), "a", encoding="utf-8"))
         err = record.retry(lambda: open(record.path(run, f"{nn}-session.err"), "w", encoding="utf-8"))
+        timer = None
         try:
             with open(empty, "rb") as stdin:
                 p = subprocess.Popen(cmd, cwd=self.ws["repo"], env=session_env(), stdin=stdin,
                                      stdout=subprocess.PIPE, stderr=err or subprocess.DEVNULL,
                                      creationflags=checks.NO_WINDOW)
             record.event(run, "session started", ticket=nn, pid=p.pid)
+
+            def end_it():
+                too_long.set()
+                record.event(run, "ran too long", ticket=nn, seconds=TOO_LONG)
+                kill_tree(p.pid)
+            timer = threading.Timer(TOO_LONG, end_it)
+            timer.daemon = True
+            timer.start()
             for raw in p.stdout:
                 line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
                 if out:
                     out.write(line + "\n")
                     out.flush()
                 stream.read_line(s, line)
-            return p.wait(), s
+            return p.wait(), s, too_long.is_set()
         finally:
+            if timer:
+                timer.cancel()
             for f in (out, err):
                 if f:
                     f.close()

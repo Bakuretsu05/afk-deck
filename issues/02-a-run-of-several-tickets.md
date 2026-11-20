@@ -3,7 +3,7 @@
 # 02: A run builds every ticked ticket, one at a time, in number order
 
 **Category:** enhancement
-**Status:** ready-for-agent
+**Status:** built (2026-11-20)
 **Blocked by:** 01
 **Design:** `design.md`: The words (Run), The checks (held, skipped, blockers), What can interrupt
 a ticket (ran too long), The page (the run bar, the ticket table, the Build column tick).
@@ -25,11 +25,52 @@ a ticket (ran too long), The page (the run bar, the ticket table, the Build colu
 
 ## Acceptance criteria
 
-- [ ] On a sample workspace with three ready tickets, one ticked off: the two ticked ones build in
+- [x] On a sample workspace with three ready tickets, one ticked off: the two ticked ones build in
       number order, the third shows LEFT OUT, and the run bar ends "2 of 2 built".
-- [ ] Ticket numbers 99 and 100 sort as numbers.
-- [ ] A held ticket shows HELD and its dependant SKIPPED; the run goes on.
-- [ ] The column tick sets every row, and setting every row by hand sets the column tick.
-- [ ] Clicked in Chrome: the column tick, a row tick, the Start label's count.
+- [x] Ticket numbers 99 and 100 sort as numbers.
+- [x] A held ticket shows HELD and its dependant SKIPPED; the run goes on.
+- [x] The column tick sets every row, and setting every row by hand sets the column tick.
+- [x] Clicked in Chrome: the column tick, a row tick, the Start label's count.
 
 ## Comments
+
+### Built (2026-11-20)
+
+- **What was built:** Start takes every ticked ready ticket and builds them in number order, each in
+  a fresh session, checked before the next (`deck\runner.py`). Blockers judged at each ticket's turn
+  (`tickets.gate`): held or skipped blocker, SKIPPED and the run goes on; blocker not built, the run
+  stops there with no session started. A failed check stops the run. A session past 8 hours has
+  its tree ended (`taskkill /T /F`), the ticket shows STOPPED "Ran too long" and the run stops. The
+  page: the column head tick (with a half state), row ticks, LEFT OUT, **Start N tickets** (off at
+  0), the run bar ("N of M built", a segment per ticket in its badge's color, started at, time so far
+  or took), each row's Time. Sample tickets 03, 04 (holds itself), 05 (blocked by 04), 99, 100
+  (blocked by 99), 101 (blocked by 02). 10 new tests (28 in all).
+- **Real runs on the sample, clicked in Chrome** (this PC's `bee0db11`):
+  1. 01 and 03 ticked, the rest off: 01 BUILT 31 s, then 03 BUILT 29 s, the others LEFT OUT, run bar
+     "2 of 2 built", Finished, took 1m 0s. During it, 03 (WAITING) ticked off showed LEFT OUT and
+     "0 of 1 built", ticked back on showed WAITING and "0 of 2 built".
+  2. 04, 05, 99, 100: 04 HELD 28 s, 05 SKIPPED "blocked by 04, held", 99 BUILT 22 s, 100 BUILT 22 s
+     (99 before 100), "2 of 4 built", Finished.
+  3. 101 alone: stopped at once, "101 is blocked by 02, not built (ready-for-agent)", no session.
+  4. 02 and 101: 02 FAILED (New commit, Status changed, Nothing uncommitted), the run stopped, 101
+     never started.
+  5. Ran too long, run by a script with the limit set to 10 s: the session was ended at 10 s, no
+     process of its tree left, 03 STOPPED, the run stopped before 99.
+  - Clicks: column tick off set all 8 rows LEFT OUT and Start to "Start 0 tickets" (off); 7 rows ticked
+    by hand gave the half state and "Start 7 tickets"; the 8th set the column tick, "Start 8 tickets".
+- **Decided without Marvin:**
+  1. Blockers are judged when the ticket's turn comes; a held or skipped blocker wins over one not
+     built, and a skipped ticket skips its dependants (`decisions\0019`).
+  2. "N of M built" counts BUILT only: HELD and SKIPPED are in M, a ticket left out mid-run is not.
+  3. Every ready ticket starts ticked on. Before a run the ticks live in the page (a reload ticks all
+     on again); during one, a waiting ticket's Build tick goes to the program (`decisions\0017` 1).
+  4. When a run stops, only the running ticket shows STOPPED; the ones after it stay WAITING, and
+     read READY again with their tick once the run is over. A still-ready ticket keeps its last badge
+     (FAILED, SKIPPED, STOPPED) while ticked on.
+  5. The 8 hours count from the ticket's session start (one session per ticket until 07 carries on).
+     A stopped-too-long ticket gets no checks.
+- **Not verified:** that Windows stays awake (the `SetThreadExecutionState` call is ticket 01's, kept
+  as is; nothing measured it).
+- **What to click:** `python\python.exe -B make-sample.py`, `afk-deck.bat out\sample-settings.json`.
+  Untick the column, tick 01 and 03, Start 2: "2 of 2 built". Then untick 02 and 101, Start 4: HELD,
+  SKIPPED, BUILT, BUILT. Then 101 alone: stopped, blocked by 02.

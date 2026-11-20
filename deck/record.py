@@ -98,6 +98,14 @@ def fold(events):
         elif kind == "ticket started":
             run["tickets"].setdefault(nn, {}).update(
                 state="RUNNING", title=e.get("title"), file=e.get("file"), started=e["t"], checks=[])
+        elif kind == "build tick":
+            t = run["tickets"].get(nn)
+            if t and t["state"] in ("WAITING", "LEFT OUT"):
+                t["state"] = "WAITING" if e.get("on") else "LEFT OUT"
+        elif kind in ("ticket skipped", "ticket blocked"):
+            run["tickets"].setdefault(nn, {}).update(
+                state="SKIPPED" if kind == "ticket skipped" else "STOPPED",
+                title=e.get("title"), failed=[e.get("why", "")], finished=e["t"])
         elif kind == "session ended":
             run["tickets"][nn].update(reply_file=e.get("reply_file"), exit=e.get("exit"))
         elif kind == "check":

@@ -1,6 +1,7 @@
 r"""Makes the sample workspace the deck is tested on: a small git repo in out\sample-workspace with
-two ready tickets (01 builds cleanly, 02 is made to fail its commit check), a check command that
-prints a failing row and a summary line, and out\sample-settings.json pointing at it.
+ready tickets (01, 03, 99 build cleanly; 02 is made to fail its commit check; 04 holds itself and
+05, blocked by 04, is skipped; 100 waits on 99; 101 waits on 02, so it stops a run 02 is not built
+in), a check command that prints a failing row and a summary line, and out\sample-settings.json.
 
     python\python.exe -B make-sample.py
     afk-deck.bat out\sample-settings.json
@@ -59,6 +60,47 @@ this file. Reply with one line saying what you did.
 ## Comments
 """,
 }
+
+
+def build_ticket(nn, title, file, line, blocked_by="none"):
+    """A ticket that builds cleanly: one file with one line, Status built, one commit."""
+    return f"""# {nn}: {title}
+
+**Status:** ready-for-agent
+**Blocked by:** {blocked_by}
+
+## What to build
+
+Create `{file}` at the repo root holding the one line `{line}`. Then set this ticket's Status line to
+`**Status:** built (<today's date, YYYY-MM-DD>)` and commit both files in one commit with the subject
+`Ticket {nn}: {title.lower()}`.
+
+## Comments
+"""
+
+
+FILES.update({
+    "tickets/03-add-a-farewell.md": build_ticket("03", "Add a farewell file", "bye.txt", "bye from the deck"),
+    "tickets/04-wait-for-a-decision.md": """# 04: Wait for a decision
+
+**Status:** ready-for-agent
+**Blocked by:** none
+
+## What to build
+
+This ticket tests that AFK Deck shows a held ticket. Change nothing but this file: set its Status
+line to `**Status:** held (waiting for a decision)` and add under Comments the line `Held: a choice
+only the owner can make.` Commit this file alone with the subject `Ticket 04: held`.
+
+## Comments
+""",
+    "tickets/05-after-the-decision.md": build_ticket("05", "Use the decision", "decided.txt", "decided",
+                                                     blocked_by="04"),
+    "tickets/99-ninety-nine.md": build_ticket("99", "Ninety nine", "n99.txt", "ninety nine"),
+    "tickets/100-one-hundred.md": build_ticket("100", "One hundred", "n100.txt", "one hundred", blocked_by="99"),
+    "tickets/101-after-the-failing-one.md": build_ticket("101", "After the failing one", "n101.txt",
+                                                         "after 02", blocked_by="02"),
+})
 
 
 def git(*args):

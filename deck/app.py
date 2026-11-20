@@ -1,4 +1,4 @@
-"""The page on 127.0.0.1:8766 and the two calls it makes: the state, and Start."""
+"""The page on 127.0.0.1:8766 and the calls it makes: the state, Start, and a waiting ticket's Build tick."""
 import os
 
 from flask import Flask, jsonify, request, send_from_directory
@@ -21,10 +21,11 @@ def state(ws, runner):
         for nn in run["order"]:
             t = run["tickets"][nn]
             badge = t["state"]
-            if badge in ("WAITING", "RUNNING") and run["stopped"]:
+            if badge == "RUNNING" and run["stopped"]:
                 badge = "STOPPED"
+            known = all_tickets.get(nn, tickets.Ticket(nn, ""))
             reply = record.read_text(run_id, t["reply_file"]) if t.get("reply_file") else None
-            rows[nn] = {"number": nn, "title": t.get("title") or all_tickets.get(nn, tickets.Ticket(nn, "")).title,
+            rows[nn] = {"number": nn, "title": t.get("title") or known.title, "blocked_by": known.blocked_by,
                         "badge": badge, "started": t.get("started"), "seconds": t.get("seconds"),
                         "failed": t.get("failed", []), "checks": t.get("checks", []), "reply": reply,
                         "in_run": True, "ready": False}
@@ -59,11 +60,18 @@ def make_app(ws):
     def api_start():
         numbers = (request.get_json(silent=True) or {}).get("tickets") or []
         ready = {t.number for t in tickets.list_tickets(os.path.join(ws["repo"], ws["tickets"])) if t.ready}
-        if len(numbers) != 1 or numbers[0] not in ready:
-            return jsonify(error="tick one ready ticket"), 400
+        if not numbers or not set(numbers) <= ready:
+            return jsonify(error="tick ready tickets only"), 400
         run = runner.start(numbers)
         if not run:
             return jsonify(error="a run is going"), 409
         return jsonify(run=run), 202
+
+    @app.post("/api/build")
+    def api_build():
+        body = request.get_json(silent=True) or {}
+        if not runner.set_build(str(body.get("ticket")), bool(body.get("on"))):
+            return jsonify(error="only a waiting ticket's tick can change"), 409
+        return jsonify(ok=True)
 
     return app

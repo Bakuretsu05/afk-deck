@@ -45,3 +45,27 @@ def read_ticket(path):
 def list_tickets(folder):
     found = [read_ticket(os.path.join(folder, n)) for n in os.listdir(folder) if _NAME.match(n)]
     return sorted(found, key=lambda t: int(t.number))
+
+
+PASSES = ("done", "built", "held")
+
+
+def run_order(numbers):
+    """Ticket numbers in number order (99 before 100), each once."""
+    return sorted(set(numbers), key=int)
+
+
+def gate(blocked_by, status_of, skipped=()):
+    """Whether a ticket may start: ("go", None), ("skip", blocker) or ("stop", blocker).
+
+    `status_of` maps a ticket number to its Status line now (missing: no such ticket); `skipped` are
+    this run's skipped tickets. A held or skipped blocker skips the ticket; a blocker not done, built or
+    held stops the run.
+    """
+    for b in blocked_by:  # a held or skipped blocker skips it, whatever the others are
+        if b in skipped or status_of.get(b, "").startswith("held"):
+            return "skip", b
+    for b in blocked_by:
+        if not status_of.get(b, "").startswith(PASSES):
+            return "stop", b
+    return "go", None
