@@ -151,6 +151,7 @@ def fold(events):
             if not t.get("rechecking"):  # a re-check's result is already its try
                 t.setdefault("tries", []).append(
                     {"t": e["t"], "kind": "Ticket session", "state": e["state"], "failed": e.get("failed", [])})
+            t["rechecking"] = False
         elif kind == "run stopped":
             run["stopped"] = {"t": e["t"], "why": e.get("why", "")}
             run["stopping"] = None
@@ -172,10 +173,12 @@ def carry_plan(events):
     run = fold(events)
     if run["finished"] or not run["started"]:
         return None
-    starts, baseline = {}, None
+    starts, baseline, pid = {}, None, None
     for e in events:
         if e.get("event") == "ticket started":
             starts[e.get("ticket")] = e
+        elif e.get("event") == "session started":
+            pid = e.get("pid")
         elif e.get("event") == "baseline":
             baseline = e.get("failing", [])
     ts, order = run["tickets"], run["order"]
@@ -188,7 +191,8 @@ def carry_plan(events):
     why = (t.get("failed") or [""])[0] if t.get("state") == "STOPPED" else ""
     return {
         "ticket": at, "state": t.get("state"), "recheck": at in starts, "started": starts.get(at),
-        "session_id": t.get("session_id"), "seconds": t.get("seconds") or 0,
+        "session_id": t.get("session_id"), "seconds": t.get("seconds") or 0, "failed": t.get("failed", []),
+        "pid": pid,  # the last session's process, which a program that died may have left running
         "why": why or ("the program stopped" if t.get("state") == "RUNNING" else (run["stopped"] or {}).get("why", "")),
         "rest": rest, "left_out": [n for n in rest if ts[n]["state"] == "LEFT OUT"],
         "ticks": {n: {"review": ts[n].get("review", True), "clicks": ts[n].get("clicks", True)} for n in rest},

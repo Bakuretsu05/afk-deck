@@ -83,7 +83,7 @@ class CarryPlan(unittest.TestCase):
             {"t": "e", "event": "ticket stopped", "ticket": "01", "why": "Stop clicked", "seconds": 40},
             {"t": "e", "event": "run stopped", "why": "Stop clicked"},
             {"t": "f", "event": "run carried on", "ticket": "01"},
-            started("01", carried_on=True, session_id="s-1", spent=40),
+            started("01", carried_on=True, session_id="s-1"),
             {"t": "h", "event": "ticket stopped", "ticket": "01", "why": "Stop clicked", "seconds": 90},
             {"t": "h", "event": "run stopped", "why": "Stop clicked"}))
         self.assertEqual((plan["session_id"], plan["seconds"]), ("s-1", 90))
@@ -135,14 +135,16 @@ class Prompts(unittest.TestCase):
 
 class StopButton(unittest.TestCase):
     def setUp(self):
-        for name in ("event", "kill_tree"):
-            p = mock.patch.object(runner.record if name == "event" else runner, name)
-            setattr(self, name, p.start())
-            self.addCleanup(p.stop)
+        p = mock.patch.object(runner.record, "event")
+        p.start()
+        self.addCleanup(p.stop)
+        k = mock.patch.object(runner, "kill_tree")
+        self.kill_tree = k.start()
+        self.addCleanup(k.stop)
         self.r = runner.Runner({"name": "w"})
 
     def test_stop_ends_the_running_sessions_tree_once(self):
-        self.r.run, self.r.pid = "run-x", 4242
+        self.r.run, self.r.proc = "run-x", mock.Mock(pid=4242, poll=lambda: None)
         self.assertTrue(self.r.stop())
         self.kill_tree.assert_called_once_with(4242)
         self.assertTrue(self.r.stopping)
@@ -153,6 +155,17 @@ class StopButton(unittest.TestCase):
         self.r.run = "run-x"
         self.assertTrue(self.r.stop())
         self.kill_tree.assert_not_called()
+
+    def test_a_session_that_already_ended_is_not_killed(self):
+        self.r.run, self.r.proc = "run-x", mock.Mock(pid=4242, poll=lambda: 0)
+        self.assertTrue(self.r.stop())
+        self.kill_tree.assert_not_called()
+
+    def test_carry_on_is_refused_while_the_last_session_still_runs(self):
+        with mock.patch.object(runner.record, "latest_run", return_value="r"), \
+                mock.patch.object(runner.record, "read_events", return_value=a_run(
+                    started("01"), {"t": "c", "event": "session started", "ticket": "01", "pid": os.getpid()})):
+            self.assertIsNone(self.r.carry_on())
 
     def test_stop_with_no_run_is_refused(self):
         self.assertFalse(self.r.stop())
@@ -196,9 +209,9 @@ class Recheck(unittest.TestCase):
     def git(self, *args):
         return subprocess.run(["git", "-C", self.repo, *args], check=True, capture_output=True, text=True).stdout
 
-    def plan(self, state="STOPPED"):
+    def plan(self, state="STOPPED", failed=()):
         return {"ticket": "01", "state": state, "recheck": True, "session_id": "s-1", "why": "Stop clicked",
-                "seconds": 40, "started": {"file": "01-a.md", "title": "A", "status": "ready-for-agent",
+                "seconds": 40, "failed": list(failed), "started": {"file": "01-a.md", "title": "A", "status": "ready-for-agent",
                                            "head": self.head, "dirty_before": [], "review": True, "clicks": True}}
 
     def test_committed_before_stop_counts_as_built_with_no_session(self):
@@ -215,6 +228,12 @@ class Recheck(unittest.TestCase):
         self.assertEqual(self.sessions[0]["resume"], "s-1")
         recheck = [f for k, f in self.events if k == "recheck finished"][0]
         self.assertIn(runner.checks.COMMIT, recheck["failed"])
+
+    def test_a_failed_ticket_that_did_not_end_cleanly_stays_failed_though_it_committed(self):
+        self.write(self.ticket, "# 01: A\n\n**Status:** built (2026-11-20)\n")
+        self.git("commit", "-q", "-am", "Ticket 01")
+        why = self.r._recheck("run-x", self.plan("FAILED", [runner.checks.CLEAN]), runner.checks.CheckOutput())
+        self.assertEqual(why, f"01 still fails its checks: {runner.checks.CLEAN}")
 
     def test_a_failed_ticket_that_still_fails_stays_stopped(self):
         why = self.r._recheck("run-x", self.plan("FAILED"), runner.checks.CheckOutput())

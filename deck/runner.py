@@ -59,6 +59,27 @@ def keep_awake(on):
         ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS | (ES_SYSTEM_REQUIRED if on else 0))
 
 
+def alive(pid):
+    """Whether process `pid` is still running (Windows; elsewhere, whether it exists)."""
+    if not pid:
+        return False
+    if sys.platform != "win32":
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+    k = ctypes.windll.kernel32
+    h = k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return False
+    code = ctypes.c_ulong()
+    try:
+        return bool(k.GetExitCodeProcess(h, ctypes.byref(code))) and code.value == 259  # STILL_ACTIVE
+    finally:
+        k.CloseHandle(h)
+
+
 def kill_tree(pid):
     """Ends a process and every process it started."""
     subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True,
@@ -73,7 +94,7 @@ class Runner:
         self.waiting = set()  # this run's tickets not started yet, ticked on
         self.left_out = set()  # this run's tickets ticked off before they started
         self.ticks = {}  # a not yet started ticket's Review and Clicks ticks: {nn: {"review": bool, "clicks": bool}}
-        self.pid = None  # the running session's process, None between sessions
+        self.proc = None  # the running session's process, None between sessions
         self.stopping = False  # Stop was clicked: nothing more starts
 
     @property
@@ -99,10 +120,10 @@ class Runner:
             if not self.run or self.stopping:
                 return False
             self.stopping = True
-            run, pid = self.run, self.pid
-        record.event(run, "stop asked", pid=pid)
-        if pid:
-            kill_tree(pid)
+            run, proc = self.run, self.proc
+        record.event(run, "stop asked", pid=proc.pid if proc else None)
+        if proc and proc.poll() is None:  # never a number Windows may have given another process
+            kill_tree(proc.pid)
         return True
 
     def carry_on(self):
@@ -113,9 +134,9 @@ class Runner:
                 return None
             run = record.latest_run()
             plan = record.carry_plan(record.read_events(run)) if run else None
-            if not plan:
+            if not plan or alive(plan["pid"]):  # its session outlived the program: never two on one tree
                 return None
-            self.run, self.stopping, self.pid = run, False, None
+            self.run, self.stopping, self.proc = run, False, None
             self.left_out = set(plan["left_out"])
             self.waiting = set(plan["rest"]) - self.left_out
             self.ticks = {n: dict(plan["ticks"][n]) for n in plan["rest"]}
@@ -162,7 +183,7 @@ class Runner:
         finally:
             keep_awake(False)
             with self.lock:
-                self.run, self.pid, self.stopping = None, None, False
+                self.run, self.proc, self.stopping = None, None, False
                 self.waiting, self.left_out, self.ticks = set(), set(), {}
 
     def _baseline(self, run):
@@ -218,7 +239,7 @@ class Runner:
             state, why = self._ticket(run, ticket, base, ticks)
             if why:
                 return why
-        return STOP_WHY if self.stopping else None
+        return None  # a Stop after the last ticket's session leaves nothing to carry on: the run finished
 
     def _recheck(self, run, plan, base):
         """Checks the ticket a run stopped at, as its tree is now: passed, it counts as built; failed after
@@ -229,6 +250,8 @@ class Runner:
         record.event(run, "ticket rechecked", ticket=nn)
         began = time.monotonic()
         failed = self._checks(run, ticket, info["head"], set(info.get("dirty_before", [])), base)
+        if plan["state"] == "FAILED" and checks.CLEAN in plan["failed"]:  # no session since: still not clean
+            failed.insert(0, checks.CLEAN)
         record.event(run, "recheck finished", ticket=nn, failed=failed)
         seconds = plan["seconds"] + round(time.monotonic() - began)
         if not failed:
@@ -264,7 +287,8 @@ class Runner:
                      **({"session_id": sid} if sid else {}))
         text = carry_prompt(self.ws, ticket, carry["why"]) if sid else prompt(self.ws, ticket, **ticks)
         exit_code, s, too_long = self._session(run, ticket, text, resume=sid)
-        record.write_text(run, f"{nn}-reply.md", s.reply or "")
+        if s.reply or not carry:  # a stopped session's empty reply never hides the one before it
+            record.write_text(run, f"{nn}-reply.md", s.reply or "")
         record.event(run, "session ended", ticket=nn, exit=exit_code, session_id=s.session_id,
                      is_error=s.is_error, reply_file=f"{nn}-reply.md")
         seconds = spent + round(time.monotonic() - began)
@@ -332,7 +356,7 @@ class Runner:
                                      stdin=stdin, stdout=subprocess.PIPE, stderr=err or subprocess.DEVNULL,
                                      creationflags=checks.NO_WINDOW)
             with self.lock:
-                self.pid, stop_now = p.pid, self.stopping
+                self.proc, stop_now = p, self.stopping
             record.event(run, "session started", ticket=nn, pid=p.pid, prompt=text,
                          **({"resume": resume} if resume else {}))
             if stop_now:  # Stop came while it was starting
@@ -357,7 +381,7 @@ class Runner:
             return p.wait(), s, too_long.is_set()
         finally:
             with self.lock:
-                self.pid = None
+                self.proc = None
             if timer:
                 timer.cancel()
             for f in (out, err):
