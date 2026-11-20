@@ -21,7 +21,7 @@ def state(ws, runner):
         for nn in run["order"]:
             t = run["tickets"][nn]
             badge = t["state"]
-            if badge == "RUNNING" and run["stopped"]:
+            if badge in ("RUNNING", "LIMIT") and run["stopped"]:
                 badge = "STOPPED"
             known = all_tickets.get(nn, tickets.Ticket(nn, ""))
             reply = record.read_text(run_id, t["reply_file"]) if t.get("reply_file") else None
@@ -29,6 +29,7 @@ def state(ws, runner):
                         "badge": badge, "review": t.get("review", True), "clicks": t.get("clicks", True),
                         "started": t.get("started"), "seconds": t.get("seconds"),
                         "failed": t.get("failed", []), "checks": t.get("checks", []), "reply": reply,
+                        "limit": t.get("limit") if badge == "LIMIT" else None, "sessions": t.get("sessions", 0),
                         "in_run": True, "ready": False}
     for t in all_tickets.values():
         if t.number in rows:  # in the last run: keeps its badge, and can be ticked again while still ready

@@ -16,6 +16,18 @@ SESSION_SETTINGS = os.path.join(record.ROOT, "session-settings.json")
 TOO_LONG = 8 * 3600  # seconds on one ticket before its session tree is ended and the run stops
 LOGIN_CHECK_SECONDS = 20  # between looks at the login while a run lasts
 USAGE_EVERY = 300  # seconds: unchanged usage is still written this often, to keep its seen time
+AFTER_RESET = 180  # seconds after a limit's reset before its session carries on
+NO_RESET_WAIT = 1800  # seconds a limit waits when no rate_limit_event named its reset
+CARRY_ONS = 30  # carry-ons on one ticket before the run stops (interrupted too often)
+
+
+def limit_until(resets, now=None):
+    """When a limit's wait ends (Unix seconds): 3 minutes after the reset, at least a minute from now; half
+    an hour from now when the reset is unknown."""
+    now = time.time() if now is None else now
+    if not resets:
+        return now + NO_RESET_WAIT
+    return max(resets + AFTER_RESET, now + 60)
 
 
 def session_env():
@@ -39,6 +51,17 @@ def prompt(ws, ticket, review=True, clicks=True):
     return "\n\n".join(lines)
 
 
+def carry_on_prompt(ws, ticket, why):
+    """The prompt a stopped session carries on with (`--resume`)."""
+    return (f"You were stopped partway through `{ws['tickets']}\\{ticket.file}` ({why}). "
+            "Carry on from where you stopped, under the same rules.")
+
+
+def limit_notice(nn, who, until):
+    at = time.strftime("%H:%M", time.localtime(until))
+    return f"Usage limit on {who or 'this account'}: /login carries {nn} on, or it waits until {at}"
+
+
 def keep_awake(on):
     """Keeps Windows awake while a run lasts (this thread's request, released when it ends)."""
     if sys.platform == "win32":
@@ -60,11 +83,14 @@ class Runner:
         self.waiting = set()  # this run's tickets not started yet, ticked on
         self.left_out = set()  # this run's tickets ticked off before they started
         self.ticks = {}  # a not yet started ticket's Review and Clicks ticks: {nn: {"review": bool, "clicks": bool}}
-        self.login = account.Login()
+        login = ws.get("login") or {}  # a test copy of the login files (the sample's limit run); the real ones otherwise
+        self.login = account.Login(login.get("claude_json", account.CLAUDE_JSON),
+                                   login.get("credentials", account.CREDENTIALS))
         self.account = None  # the account last written to this run's record
         self.noting = threading.Lock()  # the run's thread and its login watcher both note the account
         self.usage = record.last_usage()  # the header's 5-hour and weekly use, its account and when seen
         self.usage_written = float("-inf")  # when usage was last written to the run record (monotonic)
+        self.wake = threading.Event()  # wakes a limit's wait for an early look at the login
 
     def note_account(self, run, force=False):
         """Writes the current account to the run record when it changed (or always, at a session's start)."""
@@ -200,11 +226,12 @@ class Runner:
         record.event(run, "ticket started", ticket=nn, title=ticket.title, file=ticket.file,
                      status=ticket.status, head=old_head, review=ticks["review"], clicks=ticks["clicks"])
 
-        exit_code, s, too_long = self._session(run, ticket, prompt(self.ws, ticket, **ticks))
-        record.write_text(run, f"{nn}-reply.md", s.reply or "")
-        record.event(run, "session ended", ticket=nn, exit=exit_code, session_id=s.session_id,
-                     is_error=s.is_error, reply_file=f"{nn}-reply.md")
+        exit_code, s, too_long, stopped = self._sessions(run, ticket, prompt(self.ws, ticket, **ticks))
         seconds = round(time.monotonic() - began)
+        if stopped:
+            record.event(run, "ticket finished", ticket=nn, state="STOPPED", failed=["Interrupted too often"
+                         if s.session_id else "No session to carry on"], seconds=seconds)
+            return "STOPPED", stopped
         if too_long:
             why = f"{nn} ran too long ({TOO_LONG // 3600} hours)" if TOO_LONG >= 3600 else f"{nn} ran too long ({TOO_LONG} s)"
             record.event(run, "ticket finished", ticket=nn, state="STOPPED", failed=["Ran too long"], seconds=seconds)
@@ -239,25 +266,73 @@ class Runner:
                      seconds=round(time.monotonic() - began))
         return state, (f"{nn} failed its checks: {', '.join(failed)}" if failed else None)
 
-    def _session(self, run, ticket, text):
-        """Runs the ticket's session on the prompt `text`; returns its exit code, its stream and whether it
-        ran too long."""
+    def _sessions(self, run, ticket, text):
+        """Runs the ticket's session; a usage limit waits for the reset or a new login, then carries the
+        same session on with `--resume`, up to CARRY_ONS times. Returns the last session's exit code, its
+        stream, whether it ran too long, and why the run must stop (None to go on to the checks)."""
+        nn, carry_ons, resume = ticket.number, 0, None
+        while True:
+            login = self.login.stamp()  # the login the session ran under: a change ends a limit's wait
+            exit_code, s, too_long = self._session(run, ticket, text, resume=resume, n=carry_ons + 1)
+            reply_file = f"{nn}-reply.md"
+            record.write_text(run, reply_file, s.reply or "")
+            record.event(run, "session ended", ticket=nn, exit=exit_code, session_id=s.session_id,
+                         is_error=s.is_error, reply_file=reply_file, limit=s.limit)
+            if too_long or not s.limit:
+                return exit_code, s, too_long, None
+            if not s.session_id:
+                return exit_code, s, too_long, f"{nn} hit a usage limit with no session id to carry on"
+            if carry_ons >= CARRY_ONS:
+                return exit_code, s, too_long, f"{nn} was interrupted too often ({CARRY_ONS} carry-ons)"
+            why = self._wait_limit(run, nn, s, login)
+            carry_ons += 1
+            resume, text = s.session_id, carry_on_prompt(self.ws, ticket, "a usage limit")
+            record.event(run, "session carried on", ticket=nn, session_id=resume, carry_on=carry_ons, why=why)
+
+    def _wait_limit(self, run, nn, s, login):
+        """Shows LIMIT and waits until 3 minutes after the reset or until the login changes from `login`,
+        looking every LOGIN_CHECK_SECONDS; returns which ended the wait."""
+        who = login[0] or self.login.current()
+        until = limit_until(s.resets)
+        record.event(run, "limit", ticket=nn, account=who, text=s.limit, resets=s.resets, until=until)
+        try:
+            notice.send(run, "limit", limit_notice(nn, who, until))
+        except Exception as e:  # a notice that fails is its own record, never a stop
+            record.event(run, "notice", what="limit", ok=False, error=f"{type(e).__name__}: {e}")
+        while time.time() < until:
+            if self.wake.wait(max(0, min(LOGIN_CHECK_SECONDS, until - time.time()))):
+                self.wake.clear()
+            now = self.login.stamp()
+            if now[0] and now != login:
+                self.note_account(run)
+                why = "the login changed"
+                break
+        else:
+            why = "the reset passed"
+        record.event(run, "limit over", ticket=nn, why=why)
+        return why
+
+    def _session(self, run, ticket, text, resume=None, n=1):
+        """Runs one session of the ticket on the prompt `text` (carrying on session `resume` when given; `n`
+        numbers its stream files); returns its exit code, its stream and whether it ran too long."""
         nn = ticket.number
         empty = record.path(run, "empty-stdin.txt")
         record.write_text(run, "empty-stdin.txt", "")
-        cmd = [claude_exe(), "-p", text, "--permission-mode", "dontAsk",
+        ask = (["--resume", resume] if resume else []) + ["-p", text]
+        cmd = [*(self.ws.get("claude") or [claude_exe()]), *ask, "--permission-mode", "dontAsk",
                "--settings", SESSION_SETTINGS, "--chrome", "--output-format", "stream-json", "--verbose"]
         s = stream.Stream()
         too_long = threading.Event()
-        out = record.retry(lambda: open(record.path(run, f"{nn}-session.jsonl"), "a", encoding="utf-8"))
-        err = record.retry(lambda: open(record.path(run, f"{nn}-session.err"), "w", encoding="utf-8"))
+        suffix = "" if n == 1 else f"-{n}"
+        out = record.retry(lambda: open(record.path(run, f"{nn}-session{suffix}.jsonl"), "a", encoding="utf-8"))
+        err = record.retry(lambda: open(record.path(run, f"{nn}-session{suffix}.err"), "w", encoding="utf-8"))
         timer = None
         try:
             with open(empty, "rb") as stdin:
                 p = subprocess.Popen(cmd, cwd=self.ws["repo"], env=session_env(), stdin=stdin,
                                      stdout=subprocess.PIPE, stderr=err or subprocess.DEVNULL,
                                      creationflags=checks.NO_WINDOW)
-            record.event(run, "session started", ticket=nn, pid=p.pid, prompt=text)
+            record.event(run, "session started", ticket=nn, pid=p.pid, prompt=text, resume=resume)
             self.note_account(run, force=True)
 
             def end_it():

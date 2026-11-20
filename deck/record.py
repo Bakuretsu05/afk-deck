@@ -133,8 +133,17 @@ def fold(events):
             run["tickets"].setdefault(nn, {}).update(
                 state="SKIPPED" if kind == "ticket skipped" else "STOPPED",
                 title=e.get("title"), failed=[e.get("why", "")], finished=e["t"])
+        elif kind == "session started":
+            t = run["tickets"].get(nn)
+            if t is not None:
+                t["sessions"] = t.get("sessions", 0) + 1
         elif kind == "session ended":
             run["tickets"][nn].update(reply_file=e.get("reply_file"), exit=e.get("exit"))
+        elif kind == "limit":  # waiting for the reset or a new login, its session kept
+            run["tickets"][nn].update(state="LIMIT", limit={
+                "account": e.get("account"), "resets": e.get("resets"), "until": e.get("until"), "since": e["t"]})
+        elif kind == "session carried on":
+            run["tickets"][nn].update(state="RUNNING", limit=None, carry_ons=e.get("carry_on"))
         elif kind == "check":
             run["tickets"][nn].setdefault("checks", []).append(
                 {"name": e["check"], "passed": e["passed"], "detail": e.get("detail", "")})

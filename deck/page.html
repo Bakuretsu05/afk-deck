@@ -73,6 +73,11 @@ tr.out td.num, tr.out td.title { color: var(--faint); }
 .b-BUILT, .b-HELD { background: var(--good-bg); color: var(--good); }
 .b-BUILT-NO-REVIEW { background: var(--soft-good-bg); color: var(--soft-good); }
 .b-FAILED, .b-STOPPED { background: var(--bad-bg); color: var(--bad); }
+.b-LIMIT { background: var(--wait-bg); color: var(--wait); } .seg.b-LIMIT { background: var(--wait); }
+.banner.wait { border-color: var(--wait); }
+.banner.wait .big { color: var(--wait); }
+.countdown { font: 600 28px "JetBrains Mono", monospace; color: var(--wait); }
+.paused { display: flex; align-items: center; gap: 8px; margin-top: 8px; color: var(--soft); font-size: 13px; }
 .why { display: block; margin-top: 4px; color: var(--bad); font-size: 12px; }
 .why.sub { color: var(--faint); }
 .tick { width: 44px; height: 44px; display: grid; place-items: center; cursor: pointer; margin: -10px 0; }
@@ -135,6 +140,11 @@ function dur(sec) {
   return h ? `${h}h ${m}m` : m ? `${m}m ${s}s` : `${s}s`;
 }
 const since = t => (Date.now() - new Date(t)) / 1000;
+// Time left to `ms` (epoch milliseconds) as h:mm:ss.
+function countdown(ms) {
+  const sec = Math.max(0, Math.round((ms - Date.now()) / 1000));
+  return `${Math.floor(sec / 3600)}:${String(Math.floor(sec % 3600 / 60)).padStart(2, "0")}:${String(sec % 60).padStart(2, "0")}`;
+}
 const clock = t => new Date(t).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
 
 // The badge a row shows and its three ticks ({show, on, can}): before a run, ticks live on this page;
@@ -215,8 +225,16 @@ function render() {
   runBar(inRun);
 
   const b = $("banner");
-  b.hidden = S.running;
-  if (!S.running) {
+  const limited = S.running && inRun.find(t => t.badge === "LIMIT" && t.limit);
+  b.hidden = S.running && !limited;
+  b.className = "panel banner" + (limited ? " wait" : "");
+  if (limited) {
+    const L = limited.limit;
+    b.innerHTML = `<div class="grow"><div class="big" id="limit-head">Usage limit on <span class="mono">${esc(L.account || "this account")}</span></div>
+      <div class="sub">Switch with <span class="mono">/login</span> in any Claude window and <span class="mono">${limited.number}</span> carries on within a minute, its work kept. Or it waits for the reset</div>
+      <div class="sub">Resets <span class="mono">${L.resets ? stamp(L.resets * 1000) : "unknown"}</span> · carries on at <span class="mono" id="limit-until">${stamp(L.until * 1000)}</span></div></div>
+      <div><div class="k sub">Reset in</div><div class="countdown" id="countdown" data-to="${(L.resets || L.until) * 1000}">${countdown((L.resets || L.until) * 1000)}</div></div>`;
+  } else if (!S.running) {
     const ready = S.tickets.filter(t => t.ready);
     const n = ready.filter(t => views.get(t.number).build.on).length;
     b.innerHTML = `<div class="grow"><div class="big">${ready.length} ticket${ready.length === 1 ? "" : "s"} ready</div>
@@ -239,7 +257,7 @@ function render() {
     const v = views.get(t.number);
     let time = "";
     if (t.seconds != null) time = dur(t.seconds);
-    else if (t.badge === "RUNNING") time = dur(since(t.started));
+    else if (t.badge === "RUNNING" || t.badge === "LIMIT") time = dur(since(t.started));
     else if (!t.in_run || v.badge === "READY" || v.badge === "LEFT OUT" || v.badge === "WAITING") {
       const by = t.blocked_by && t.blocked_by.length ? t.blocked_by.join(", ") : "";
       time = by ? "after " + by : "";
@@ -279,10 +297,12 @@ function thisRun(views) {
 
 function renderSide(inRun, views) {
   const before = S.running ? "" : thisRun(views);
-  const cur = inRun.find(t => t.badge === "RUNNING");
+  const cur = inRun.find(t => t.badge === "RUNNING" || t.badge === "LIMIT");
   if (S.running && cur) {
+    const paused = cur.badge === "LIMIT" ? `<div class="paused" id="paused"><span class="badge b-LIMIT">LIMIT</span>
+      Paused${cur.stage ? " at " + esc(cur.stage) : ""} · work saved, session kept</div>` : "";
     $("side").innerHTML = `<div class="panel side"><h2>Now building</h2><div class="body">
-      <div class="big"><span class="mono">${cur.number}</span> ${esc(cur.title)}</div>
+      <div class="big"><span class="mono">${cur.number}</span> ${esc(cur.title)}</div>${paused}
       <div class="tiles"><div class="tile"><div class="k">So far</div><div class="v mono">${dur(since(cur.started))}</div></div>
       <div class="tile"><div class="k">Started</div><div class="v mono">${clock(cur.started)}</div></div></div>
       ${checkList(cur)}</div></div>`;
@@ -318,6 +338,7 @@ async function poll() {
 }
 poll();
 setInterval(poll, 2000);
+setInterval(() => { const c = $("countdown"); if (c) c.textContent = countdown(+c.dataset.to); }, 1000);
 </script>
 </body>
 </html>
