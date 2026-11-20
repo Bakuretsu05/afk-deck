@@ -25,8 +25,16 @@ def claude_exe():
     return os.path.join(os.environ["USERPROFILE"], ".local", "bin", "claude.exe")
 
 
-def prompt(ws, ticket):
-    return f"/implement {ws['tickets']}\\{ticket.file}\n\n{ws['rules']}"
+REVIEW_OFF = "Review is off for this ticket: no /code-review; the Status says `built, not reviewed`"
+CLICKS_OFF = "Clicks are off for this ticket: no browser; write `not clicked (switched off)` under Comments"
+TICKS = ("build", "review", "clicks")
+
+
+def prompt(ws, ticket, review=True, clicks=True):
+    """The ticket's `/implement` line, the settings' rules line, and one line per tick that is off."""
+    lines = [f"/implement {ws['tickets']}\\{ticket.file}", ws["rules"]]
+    lines += ([] if review else [REVIEW_OFF]) + ([] if clicks else [CLICKS_OFF])
+    return "\n\n".join(lines)
 
 
 def keep_awake(on):
@@ -49,43 +57,55 @@ class Runner:
         self.run = None  # the run this program is working on, None when idle
         self.waiting = set()  # this run's tickets not started yet, ticked on
         self.left_out = set()  # this run's tickets ticked off before they started
+        self.ticks = {}  # a not yet started ticket's Review and Clicks ticks: {nn: {"review": bool, "clicks": bool}}
 
     @property
     def busy(self):
         return self.run is not None
 
-    def start(self, numbers):
+    def start(self, numbers, review_off=(), clicks_off=()):
         with self.lock:
             if self.run:
                 return None
             self.run = record.new_run()
             self.waiting, self.left_out = set(numbers), set()
-        threading.Thread(target=self._run, args=(self.run, tickets.run_order(numbers)), daemon=True).start()
+            self.ticks = {n: {"review": n not in review_off, "clicks": n not in clicks_off} for n in numbers}
+        order = tickets.run_order(numbers)
+        threading.Thread(target=self._run, args=(self.run, order, [n for n in order if n in review_off],
+                                                 [n for n in order if n in clicks_off]), daemon=True).start()
         return self.run
 
-    def set_build(self, nn, on):
-        """A waiting ticket's Build tick during the run; False once it has started or is not in the run."""
+    def set_tick(self, nn, which, on):
+        """A waiting ticket's Build, Review or Clicks tick during the run; False once it has started, when
+        it is not in the run, or for Review and Clicks while its Build tick is off."""
         with self.lock:
-            if not self.run or nn not in self.waiting | self.left_out:
+            if not self.run or which not in TICKS or nn not in self.waiting | self.left_out:
                 return False
-            (self.waiting if on else self.left_out).add(nn)
-            (self.left_out if on else self.waiting).discard(nn)
-            record.event(self.run, "build tick", ticket=nn, on=on)
+            if which == "build":
+                (self.waiting if on else self.left_out).add(nn)
+                (self.left_out if on else self.waiting).discard(nn)
+            elif nn in self.waiting:
+                self.ticks[nn][which] = on
+            else:
+                return False
+            record.event(self.run, "tick", ticket=nn, tick=which, on=on)
             return True
 
     def _take(self, nn):
-        """Takes a ticket off the waiting list as its turn comes; False if it was left out."""
+        """Takes a ticket off the waiting list as its turn comes: its Review and Clicks ticks, now locked,
+        or None if it was left out."""
         with self.lock:
             if nn in self.left_out:
                 self.left_out.discard(nn)
-                return False
+                return None
             self.waiting.discard(nn)
-            return True
+            return self.ticks.pop(nn, {"review": True, "clicks": True})
 
-    def _run(self, run, numbers):
+    def _run(self, run, numbers, review_off=(), clicks_off=()):
         keep_awake(True)
         try:
-            record.event(run, "run started", workspace=self.ws["name"], tickets=numbers)
+            record.event(run, "run started", workspace=self.ws["name"], tickets=numbers,
+                         review_off=list(review_off), clicks_off=list(clicks_off))
             text = checks.run_check(self.ws)
             record.write_text(run, "baseline-check.txt", text)
             base = checks.read(self.ws, text)
@@ -93,7 +113,8 @@ class Runner:
             folder = os.path.join(self.ws["repo"], self.ws["tickets"])
             skipped = set()
             for nn in numbers:
-                if not self._take(nn):
+                ticks = self._take(nn)
+                if ticks is None:
                     continue
                 now = {t.number: t for t in tickets.list_tickets(folder)}
                 if nn not in now:
@@ -112,7 +133,7 @@ class Runner:
                     record.event(run, "ticket blocked", ticket=nn, title=ticket.title, blocker=blocker, why=why)
                     record.event(run, "run stopped", why=why)
                     return
-                state, why = self._ticket(run, ticket, base)
+                state, why = self._ticket(run, ticket, base, ticks)
                 if why:
                     record.event(run, "run stopped", why=why)
                     return
@@ -123,17 +144,18 @@ class Runner:
             keep_awake(False)
             with self.lock:
                 self.run = None
-                self.waiting, self.left_out = set(), set()
+                self.waiting, self.left_out, self.ticks = set(), set(), {}
 
-    def _ticket(self, run, ticket, base):
-        """Builds and checks one ticket; returns its state and, if the run must stop, why."""
+    def _ticket(self, run, ticket, base, ticks):
+        """Builds and checks one ticket under its Review and Clicks ticks; returns its state and, if the
+        run must stop, why."""
         repo, nn = self.ws["repo"], ticket.number
         began = time.monotonic()
         old_head, dirty_before = checks.head(repo), checks.dirty(repo)
         record.event(run, "ticket started", ticket=nn, title=ticket.title, file=ticket.file,
-                     status=ticket.status, head=old_head)
+                     status=ticket.status, head=old_head, review=ticks["review"], clicks=ticks["clicks"])
 
-        exit_code, s, too_long = self._session(run, ticket)
+        exit_code, s, too_long = self._session(run, ticket, prompt(self.ws, ticket, **ticks))
         record.write_text(run, f"{nn}-reply.md", s.reply or "")
         record.event(run, "session ended", ticket=nn, exit=exit_code, session_id=s.session_id,
                      is_error=s.is_error, reply_file=f"{nn}-reply.md")
@@ -167,17 +189,18 @@ class Runner:
               (f"new failing: {', '.join(new)}; " if new else "") + (out.summary or "no summary line"))
 
         failed = [name for name, passed in results if not passed]
-        state = "FAILED" if failed else ("HELD" if after.status.startswith("held") else "BUILT")
+        state = "FAILED" if failed else tickets.built_badge(after.status)
         record.event(run, "ticket finished", ticket=nn, state=state, failed=failed,
                      seconds=round(time.monotonic() - began))
         return state, (f"{nn} failed its checks: {', '.join(failed)}" if failed else None)
 
-    def _session(self, run, ticket):
-        """Runs the ticket's session; returns its exit code, its stream and whether it ran too long."""
+    def _session(self, run, ticket, text):
+        """Runs the ticket's session on the prompt `text`; returns its exit code, its stream and whether it
+        ran too long."""
         nn = ticket.number
         empty = record.path(run, "empty-stdin.txt")
         record.write_text(run, "empty-stdin.txt", "")
-        cmd = [claude_exe(), "-p", prompt(self.ws, ticket), "--permission-mode", "dontAsk",
+        cmd = [claude_exe(), "-p", text, "--permission-mode", "dontAsk",
                "--settings", SESSION_SETTINGS, "--chrome", "--output-format", "stream-json", "--verbose"]
         s = stream.Stream()
         too_long = threading.Event()
@@ -189,7 +212,7 @@ class Runner:
                 p = subprocess.Popen(cmd, cwd=self.ws["repo"], env=session_env(), stdin=stdin,
                                      stdout=subprocess.PIPE, stderr=err or subprocess.DEVNULL,
                                      creationflags=checks.NO_WINDOW)
-            record.event(run, "session started", ticket=nn, pid=p.pid)
+            record.event(run, "session started", ticket=nn, pid=p.pid, prompt=text)
 
             def end_it():
                 too_long.set()

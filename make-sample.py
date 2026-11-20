@@ -41,8 +41,10 @@ print(f"{len(rows) - len(bad)} of {len(rows)} samples answer")
 ## What to build
 
 Create `hello.txt` at the repo root holding the one line `hello from the deck`. Then set this
-ticket's Status line to `**Status:** built (<today's date, YYYY-MM-DD>)` and commit both files in
-one commit with the subject `Ticket 01: a greeting file`.
+ticket's Status line to `**Status:** built (<today's date, YYYY-MM-DD>)` (`built, not reviewed (...)`
+if your prompt says Review is off) and commit both files in one commit with the subject
+`Ticket 01: a greeting file`. If your prompt says Clicks are off, add the line it names under
+Comments.
 
 ## Comments
 """,
@@ -72,8 +74,9 @@ def build_ticket(nn, title, file, line, blocked_by="none"):
 ## What to build
 
 Create `{file}` at the repo root holding the one line `{line}`. Then set this ticket's Status line to
-`**Status:** built (<today's date, YYYY-MM-DD>)` and commit both files in one commit with the subject
-`Ticket {nn}: {title.lower()}`.
+`**Status:** built (<today's date, YYYY-MM-DD>)` (`built, not reviewed (...)` if your prompt says
+Review is off) and commit both files in one commit with the subject `Ticket {nn}: {title.lower()}`.
+If your prompt says Clicks are off, add the line it names under Comments.
 
 ## Comments
 """

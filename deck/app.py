@@ -26,7 +26,8 @@ def state(ws, runner):
             known = all_tickets.get(nn, tickets.Ticket(nn, ""))
             reply = record.read_text(run_id, t["reply_file"]) if t.get("reply_file") else None
             rows[nn] = {"number": nn, "title": t.get("title") or known.title, "blocked_by": known.blocked_by,
-                        "badge": badge, "started": t.get("started"), "seconds": t.get("seconds"),
+                        "badge": badge, "review": t.get("review", True), "clicks": t.get("clicks", True),
+                        "started": t.get("started"), "seconds": t.get("seconds"),
                         "failed": t.get("failed", []), "checks": t.get("checks", []), "reply": reply,
                         "in_run": True, "ready": False}
     for t in all_tickets.values():
@@ -35,8 +36,11 @@ def state(ws, runner):
         elif t.ready:
             rows[t.number] = {"number": t.number, "title": t.title, "badge": "READY",
                               "blocked_by": t.blocked_by, "in_run": False, "ready": True}
+    check = ws.get("check", {}).get("command", [])
     return {
         "workspace": ws["name"],
+        "rules": ws.get("rules", ""),
+        "check": " ".join(os.path.basename(c) if i == 0 else c for i, c in enumerate(check)),
         "running": runner.busy,
         "run": {"id": run_id, "started": run["started"], "finished": run["finished"],
                 "stopped": run["stopped"]} if run else None,
@@ -58,19 +62,24 @@ def make_app(ws):
 
     @app.post("/api/start")
     def api_start():
-        numbers = (request.get_json(silent=True) or {}).get("tickets") or []
+        body = request.get_json(silent=True) or {}
+        numbers = body.get("tickets") or []
         ready = {t.number for t in tickets.list_tickets(os.path.join(ws["repo"], ws["tickets"])) if t.ready}
-        if not numbers or not set(numbers) <= ready:
+        review_off, clicks_off = body.get("review_off") or [], body.get("clicks_off") or []
+        lists = (numbers, review_off, clicks_off)
+        if (not numbers or not all(isinstance(x, list) and all(isinstance(n, str) for n in x) for x in lists)
+                or not set(numbers) <= ready):
             return jsonify(error="tick ready tickets only"), 400
-        run = runner.start(numbers)
+        run = runner.start(numbers, review_off=set(review_off), clicks_off=set(clicks_off))
         if not run:
             return jsonify(error="a run is going"), 409
         return jsonify(run=run), 202
 
-    @app.post("/api/build")
-    def api_build():
+    @app.post("/api/tick")
+    def api_tick():
+        """A waiting ticket's Build, Review or Clicks tick during a run."""
         body = request.get_json(silent=True) or {}
-        if not runner.set_build(str(body.get("ticket")), bool(body.get("on"))):
+        if not runner.set_tick(str(body.get("ticket")), str(body.get("tick")), bool(body.get("on"))):
             return jsonify(error="only a waiting ticket's tick can change"), 409
         return jsonify(ok=True)
 

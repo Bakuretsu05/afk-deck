@@ -92,16 +92,23 @@ def fold(events):
         kind, nn = e.get("event"), e.get("ticket")
         if kind == "run started":
             run["started"] = e["t"]
+            review_off, clicks_off = set(e.get("review_off", [])), set(e.get("clicks_off", []))
             for n in e.get("tickets", []):
-                run["tickets"][n] = {"state": "WAITING"}
+                run["tickets"][n] = {"state": "WAITING", "review": n not in review_off, "clicks": n not in clicks_off}
                 run["order"].append(n)
         elif kind == "ticket started":
-            run["tickets"].setdefault(nn, {}).update(
-                state="RUNNING", title=e.get("title"), file=e.get("file"), started=e["t"], checks=[])
-        elif kind == "build tick":
-            t = run["tickets"].get(nn)
+            t = run["tickets"].setdefault(nn, {"review": True, "clicks": True})
+            t.update(state="RUNNING", title=e.get("title"), file=e.get("file"), started=e["t"], checks=[])
+            for k in ("review", "clicks"):  # the ticks it was started with, locked from here
+                if k in e:
+                    t[k] = e[k]
+        elif kind in ("tick", "build tick"):  # "build tick": runs recorded before the Review and Clicks ticks
+            t, which = run["tickets"].get(nn), e.get("tick", "build")
             if t and t["state"] in ("WAITING", "LEFT OUT"):
-                t["state"] = "WAITING" if e.get("on") else "LEFT OUT"
+                if which == "build":
+                    t["state"] = "WAITING" if e.get("on") else "LEFT OUT"
+                elif which in ("review", "clicks"):
+                    t[which] = bool(e.get("on"))
         elif kind in ("ticket skipped", "ticket blocked"):
             run["tickets"].setdefault(nn, {}).update(
                 state="SKIPPED" if kind == "ticket skipped" else "STOPPED",

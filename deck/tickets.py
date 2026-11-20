@@ -50,6 +50,13 @@ def list_tickets(folder):
 PASSES = ("done", "built", "held")
 
 
+def built_badge(status):
+    """The badge of a ticket that passed its checks, from its Status line now."""
+    if status.startswith("held"):
+        return "HELD"
+    return "BUILT, NO REVIEW" if status.startswith("built, not reviewed") else "BUILT"
+
+
 def run_order(numbers):
     """Ticket numbers in number order (99 before 100), each once."""
     return sorted(set(numbers), key=int)

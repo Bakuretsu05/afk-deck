@@ -3,7 +3,7 @@
 # 03: The Review and Clicks ticks reach each ticket's session
 
 **Category:** enhancement
-**Status:** ready-for-agent
+**Status:** built (unattended run, 2026-11-20)
 **Blocked by:** 02
 **Design:** `design.md`: The words (Ticks), A ticket's session (the prompt), The page (the ticket
 table); `decisions\0003`, `0017` item 1.
@@ -21,10 +21,47 @@ table); `decisions\0003`, `0017` item 1.
 
 ## Acceptance criteria
 
-- [ ] A sample ticket run with Review off gets the Review line in its prompt (seen in the run
+- [x] A sample ticket run with Review off gets the Review line in its prompt (seen in the run
       record) and shows BUILT, NO REVIEW.
-- [ ] A waiting ticket's Clicks tick switched off mid-run reaches its prompt; a running ticket's
+- [x] A waiting ticket's Clicks tick switched off mid-run reaches its prompt; a running ticket's
       ticks cannot be changed.
-- [ ] Clicked in Chrome: the counts in This run follow the ticks.
+- [x] Clicked in Chrome: the counts in This run follow the ticks.
 
 ## Comments
+
+### Built (unattended run, 2026-11-20)
+
+- **What was built:** Review and Clicks ticks per ticket, on by default, each column with a head
+  tick; both show off and greyed while Build is off. Start sends the ticks; during a run a waiting
+  ticket's three ticks go to the program (`POST /api/tick`, replaces `/api/build`) and are taken when
+  its turn comes, then locked (409). The prompt carries one line per tick that is off, worded as
+  `design.md` gives them; the `session started` event now records the prompt. A passing ticket whose
+  Status starts `built, not reviewed` shows BUILT, NO REVIEW (soft good), counted in "N of M built".
+  The This run panel (before a run): To build, Reviewed, Clicked tiles; order; rules; the check;
+  "one fix session, then stop". Sample tickets now write `built, not reviewed` and `not clicked`
+  when their prompt says so. 10 new tests (38 in all).
+- **Real runs on the sample, clicked in Chrome** (this PC's `b93d2a26`):
+  1. Counts: 8/8/8; Review 02 off gave 8/7/8 (Review column tick half); Build 03 off gave 7/6/7, 03's
+     Review and Clicks greyed, Order without 03.
+  2. 01 (Review off) and 03 ticked, Start 2: while 01 ran its ticks showed locked; 03's Clicks
+     clicked off. A tick on 01 through the API: 409, its Review stayed off. 01 BUILT, NO REVIEW 30 s
+     (Status `built, not reviewed`), 03 BUILT 33 s with `not clicked (switched off)` under Comments,
+     "2 of 2 built". The run record holds both prompts: 01's with the Review line, 03's with the
+     Clicks line.
+  3. 04, 05, 99 (99 Review off): 04 HELD, 05 SKIPPED with no ticks, 99 RUNNING with locked ticks,
+     then BUILT, NO REVIEW.
+- **Decided without Marvin (unattended run):**
+  1. "One fix session, then stop" is shown as `design.md` words it, though fixing comes in 12; until
+     then a failure stops the run at once.
+  2. A waiting ticket ticked to LEFT OUT keeps its Review and Clicks underneath (shown off); ticked
+     back on, they return as they were.
+  3. Only tickets that had a session show locked ticks; SKIPPED or blocked ones show none.
+  4. The badge follows the Status the session writes: Review off with a plain `built` Status shows
+     BUILT. Nothing checks that the session obeyed the line.
+  5. The side panel stacks under the table below 1100 px (was 900): seven columns overflowed the
+     table's panel at about 970 px.
+  6. A tick refused because its ticket just started shows no message; the box reverts on the refresh.
+- **What to click:** `python\python.exe -B make-sample.py`, `afk-deck.bat out\sample-settings.json`.
+  Untick Review on two tickets and Build on one: the This run counts follow. Start with 01 Review off
+  and 03 on; while 01 runs, untick 03's Clicks: 01 BUILT, NO REVIEW, 03's ticket says `not clicked
+  (switched off)`.

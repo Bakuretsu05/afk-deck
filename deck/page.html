@@ -11,7 +11,7 @@
   --page: #0E1014; --header: #13161C; --panel: #161A21; --border: #262B36; --tile: #1C212A;
   --text: #E7E9EE; --soft: #C9D1DD; --muted: #A3ABB9; --faint: #7F889A;
   --accent: #4C9BFF; --accent-text: #0E1014; --running: #7DB8FF; --running-bg: #14243A;
-  --good: #5EE0A8; --good-bg: #12352A; --bad: #FF8F7A; --bad-bg: #3D1A16;
+  --good: #5EE0A8; --good-bg: #12352A; --soft-good: #A8DCC6; --soft-good-bg: #1E2C28; --bad: #FF8F7A; --bad-bg: #3D1A16;
   --banner-bad: #2A1512; --banner-bad-border: #5E2A22; --wait: #FFC266; --wait-bg: #3A2A10;
   --logo: #FFB547;
 }
@@ -20,7 +20,7 @@
     --page: #F4F6F9; --header: #FFFFFF; --panel: #FFFFFF; --border: #D9DEE7; --tile: #EEF1F5;
     --text: #12151B; --soft: #2C3340; --muted: #4A5262; --faint: #5E6677;
     --accent: #1F6FE0; --accent-text: #FFFFFF; --running: #1458B8; --running-bg: #E3EEFD;
-    --good: #0E6B45; --good-bg: #DDF5EA; --bad: #A8321E; --bad-bg: #FBE4DF;
+    --good: #0E6B45; --good-bg: #DDF5EA; --soft-good: #2F5E4C; --soft-good-bg: #E6F1EC; --bad: #A8321E; --bad-bg: #FBE4DF;
     --banner-bad: #FDF0ED; --banner-bad-border: #F0B9AE; --wait: #8A5A00; --wait-bg: #FDF1DA;
     --logo: #C7820A;
   }
@@ -34,7 +34,7 @@ header { display: flex; align-items: center; gap: 12px; padding: 14px 24px; back
 header h1 { margin: 0; font: 600 18px "Space Grotesk", sans-serif; }
 .ws { color: var(--muted); font-size: 13px; padding: 3px 10px; border: 1px solid var(--border); border-radius: 999px; }
 main { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 20px; padding: 20px 24px; max-width: 1280px; margin: 0 auto; }
-@media (max-width: 900px) { main { grid-template-columns: 1fr; padding: 16px; } header { padding: 12px 16px; } }
+@media (max-width: 1100px) { main { grid-template-columns: 1fr; padding: 16px; } header { padding: 12px 16px; } }
 .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; }
 .banner { display: flex; align-items: center; gap: 16px; padding: 16px 18px; margin-bottom: 16px; flex-wrap: wrap; }
 .banner.bad { background: var(--banner-bad); border-color: var(--banner-bad-border); }
@@ -46,6 +46,7 @@ button:disabled { background: var(--tile); color: var(--faint); cursor: not-allo
 .segs { display: flex; gap: 4px; margin-top: 8px; }
 .seg { display: block; height: 6px; flex: 0 1 48px; min-width: 8px; border-radius: 3px; background: var(--border); }
 .seg.b-RUNNING { background: var(--running); } .seg.b-BUILT, .seg.b-HELD { background: var(--good); }
+.seg.b-BUILT-NO-REVIEW { background: var(--soft-good); }
 .seg.b-FAILED, .seg.b-STOPPED { background: var(--bad); } .seg.b-SKIPPED { background: var(--faint); }
 .runbar { margin-bottom: 16px; }
 .colhead { display: inline-flex; align-items: center; gap: 2px; }
@@ -53,6 +54,7 @@ table { width: 100%; border-collapse: collapse; }
 th { text-align: left; font-weight: 500; color: var(--faint); font-size: 12px; padding: 10px 14px; border-bottom: 1px solid var(--border); }
 td { padding: 10px 14px; border-bottom: 1px solid var(--border); vertical-align: middle; }
 tr:last-child td { border-bottom: 0; }
+td.tk, th.tk { padding-left: 4px; padding-right: 4px; width: 1%; }
 td.num { font: 500 13px "JetBrains Mono", monospace; color: var(--muted); width: 56px; }
 .badge { display: inline-block; padding: 3px 8px; border-radius: 5px; font: 600 11px "JetBrains Mono", monospace; letter-spacing: .03em; background: var(--tile); color: var(--soft); }
 .b-READY, .b-WAITING { background: var(--tile); color: var(--soft); }
@@ -60,11 +62,16 @@ td.num { font: 500 13px "JetBrains Mono", monospace; color: var(--muted); width:
 tr.out td.num, tr.out td.title { color: var(--faint); }
 .b-RUNNING { background: var(--running-bg); color: var(--running); }
 .b-BUILT, .b-HELD { background: var(--good-bg); color: var(--good); }
+.b-BUILT-NO-REVIEW { background: var(--soft-good-bg); color: var(--soft-good); }
 .b-FAILED, .b-STOPPED { background: var(--bad-bg); color: var(--bad); }
 .why { display: block; margin-top: 4px; color: var(--bad); font-size: 12px; }
 .why.sub { color: var(--faint); }
 .tick { width: 44px; height: 44px; display: grid; place-items: center; cursor: pointer; margin: -10px 0; }
 .tick input { width: 18px; height: 18px; accent-color: var(--accent); cursor: pointer; margin: 0; }
+.tick:has(input:disabled), .tick input:disabled { cursor: not-allowed; }
+.facts { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; font-size: 13px; }
+.facts dt { color: var(--faint); } .facts dd { margin: 0; color: var(--soft); overflow-wrap: anywhere; }
+.tiles.three { grid-template-columns: 1fr 1fr 1fr; }
 .side h2 { margin: 0; padding: 14px 16px; font: 600 14px "Space Grotesk", sans-serif; border-bottom: 1px solid var(--border); }
 .side .body { padding: 14px 16px; }
 .side + .side { margin-top: 16px; }
@@ -90,7 +97,11 @@ tr.out td.num, tr.out td.title { color: var(--faint); }
     <div class="panel banner runbar" id="runbar" hidden></div>
     <div class="panel banner" id="banner"></div>
     <div class="panel"><table>
-      <thead><tr><th>#</th><th>Ticket</th><th>State</th><th><span class="colhead">Build<label class="tick" id="colwrap" title="Build every ticket"><input type="checkbox" id="col" aria-label="Build every ticket"></label></span></th><th id="lastcol">Time</th></tr></thead>
+      <thead><tr><th>#</th><th>Ticket</th><th>State</th>
+        <th class="tk"><span class="colhead">Build<label class="tick" title="Build every ticket"><input type="checkbox" id="col-build" aria-label="Build every ticket"></label></span></th>
+        <th class="tk"><span class="colhead">Review<label class="tick" title="Review every ticket"><input type="checkbox" id="col-review" aria-label="Review every ticket"></label></span></th>
+        <th class="tk"><span class="colhead">Clicks<label class="tick" title="Click every ticket"><input type="checkbox" id="col-clicks" aria-label="Click every ticket"></label></span></th>
+        <th id="lastcol">Time</th></tr></thead>
       <tbody id="rows"></tbody>
     </table></div>
   </section>
@@ -98,7 +109,9 @@ tr.out td.num, tr.out td.title { color: var(--faint); }
 </main>
 <script>
 let S = null, starting = false;
-const off = new Set();  // ready tickets ticked off before a run (every ready ticket starts ticked on)
+// Ready tickets ticked off before a run, per tick (every ready ticket starts with all three on).
+const off = {build: new Set(), review: new Set(), clicks: new Set()};
+const KINDS = ["build", "review", "clicks"];
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
 const cls = badge => "b-" + badge.replace(/[^A-Z]+/g, "-");
@@ -110,25 +123,38 @@ function dur(sec) {
 const since = t => (Date.now() - new Date(t)) / 1000;
 const clock = t => new Date(t).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
 
-// The badge a row shows and whether its Build tick is on: before a run, ticks live on this page;
-// during one, a waiting ticket's tick is the run's own (WAITING on, LEFT OUT off).
+// The badge a row shows and its three ticks ({show, on, can}): before a run, ticks live on this page;
+// during one, a waiting ticket's ticks are the run's own (WAITING Build on, LEFT OUT off) and a started
+// one's are shown locked. Review and Clicks are off whenever Build is off.
+const none = {show: false, on: false, can: false};
 function view(t) {
   if (S.running) {
-    if (!t.in_run) return {badge: "LEFT OUT", tickable: false, on: false};  // ticked off at Start
-    const tickable = t.badge === "WAITING" || t.badge === "LEFT OUT";
-    return {badge: t.badge, tickable, on: t.badge === "WAITING"};
+    if (!t.in_run) return {badge: "LEFT OUT", build: none, review: none, clicks: none};  // ticked off at Start
+    const waiting = t.badge === "WAITING", left = t.badge === "LEFT OUT", started = !waiting && !left;
+    if (started && !t.started) return {badge: t.badge, build: none, review: none, clicks: none};  // SKIPPED or blocked, no session
+    return {badge: t.badge,
+      build: {show: true, on: !left, can: !started},
+      review: {show: true, on: !left && t.review, can: waiting},
+      clicks: {show: true, on: !left && t.clicks, can: waiting}};
   }
-  if (!t.ready) return {badge: t.badge, tickable: false, on: false};
-  const on = !off.has(t.number);
+  if (!t.ready) return {badge: t.badge, build: none, review: none, clicks: none};
+  const on = !off.build.has(t.number);
   const last = t.in_run && !["WAITING", "LEFT OUT"].includes(t.badge) ? t.badge : "READY";
-  return {badge: on ? last : "LEFT OUT", tickable: true, on};
+  return {badge: on ? last : "LEFT OUT",
+    build: {show: true, on, can: true},
+    review: {show: true, on: on && !off.review.has(t.number), can: on},
+    clicks: {show: true, on: on && !off.clicks.has(t.number), can: on}};
 }
+
+const LABEL = {build: "Build", review: "Review", clicks: "Clicks"};
+const tickBox = (kind, n, st) => !st.show ? "" :
+  `<label class="tick" title="${LABEL[kind]} ${n}"><input type="checkbox" data-kind="${kind}" data-n="${n}" ${st.on ? "checked" : ""} ${st.can ? "" : "disabled"} aria-label="${LABEL[kind]} ${n}"></label>`;
 
 function runBar(inRun) {
   const bar = $("runbar");
   if (!S.run || !inRun.length) { bar.hidden = true; return; }
   const counted = inRun.filter(t => t.badge !== "LEFT OUT");
-  const built = counted.filter(t => t.badge === "BUILT").length;
+  const built = counted.filter(t => t.badge === "BUILT" || t.badge === "BUILT, NO REVIEW").length;
   const end = S.run.finished || (S.run.stopped && S.run.stopped.t);
   const time = S.running ? `${dur(since(S.run.started))} so far` : end ? `took ${dur((new Date(end) - new Date(S.run.started)) / 1000)}` : "";
   const how = S.running ? "" : S.run.finished ? "Finished" : S.run.stopped ? `Stopped: ${esc(S.run.stopped.why)}` : "";
@@ -150,19 +176,21 @@ function render() {
   b.hidden = S.running;
   if (!S.running) {
     const ready = S.tickets.filter(t => t.ready);
-    const n = ready.filter(t => views.get(t.number).on).length;
+    const n = ready.filter(t => views.get(t.number).build.on).length;
     b.innerHTML = `<div class="grow"><div class="big">${ready.length} ticket${ready.length === 1 ? "" : "s"} ready</div>
       <div class="sub">In number order, each in a fresh session, checked before the next</div></div>
       <button id="start" ${n && !starting ? "" : "disabled"}>Start ${n} ticket${n === 1 ? "" : "s"}</button>`;
     $("start").onclick = start;
   }
 
-  const tickable = S.tickets.filter(t => views.get(t.number).tickable);
-  const col = $("col"), onCount = tickable.filter(t => views.get(t.number).on).length;
-  col.disabled = !tickable.length;
-  col.checked = tickable.length > 0 && onCount === tickable.length;
-  col.indeterminate = onCount > 0 && onCount < tickable.length;
-  col.onchange = () => setBuild(tickable.map(t => t.number), col.checked);
+  for (const kind of KINDS) {  // a column's head tick sets every row whose tick can change
+    const can = S.tickets.filter(t => views.get(t.number)[kind].can);
+    const col = $("col-" + kind), onCount = can.filter(t => views.get(t.number)[kind].on).length;
+    col.disabled = !can.length;
+    col.checked = can.length > 0 && onCount === can.length;
+    col.indeterminate = onCount > 0 && onCount < can.length;
+    col.onchange = () => setTick(kind, can.map(t => t.number), col.checked);
+  }
 
   $("lastcol").textContent = S.running || inRun.length ? "Time" : "Blocked by";
   $("rows").innerHTML = S.tickets.map(t => {
@@ -176,24 +204,39 @@ function render() {
     }
     const why = ["FAILED", "SKIPPED", "STOPPED"].includes(v.badge) && t.failed && t.failed.length
       ? `<span class="why${v.badge === "SKIPPED" ? " sub" : ""}">${esc(t.failed.join(", "))}</span>` : "";
-    const tick = !v.tickable ? "" : `<label class="tick" title="Build ${t.number}"><input type="checkbox" data-n="${t.number}" ${v.on ? "checked" : ""} aria-label="Build ${t.number}"></label>`;
     return `<tr data-ticket="${t.number}" class="${v.badge === "LEFT OUT" || v.badge === "SKIPPED" ? "out" : ""}"><td class="num">${t.number}</td><td class="title">${esc(t.title)}</td>
-      <td><span class="badge ${cls(v.badge)}" data-state>${v.badge}</span>${why}</td><td>${tick}</td><td class="mono">${esc(time)}</td></tr>`;
-  }).join("") || `<tr><td colspan="5" class="empty">No ready tickets</td></tr>`;
-  document.querySelectorAll("input[data-n]").forEach(i => i.onchange = () => setBuild([i.dataset.n], i.checked));
-  renderSide(inRun);
+      <td><span class="badge ${cls(v.badge)}" data-state>${v.badge}</span>${why}</td>${KINDS.map(k => `<td class="tk">${tickBox(k, t.number, v[k])}</td>`).join("")}<td class="mono">${esc(time)}</td></tr>`;
+  }).join("") || `<tr><td colspan="7" class="empty">No ready tickets</td></tr>`;
+  document.querySelectorAll("input[data-n]").forEach(i => i.onchange = () => setTick(i.dataset.kind, [i.dataset.n], i.checked));
+  renderSide(inRun, views);
 }
 
-async function setBuild(numbers, on) {
+async function setTick(kind, numbers, on) {
   if (!S.running) {
-    numbers.forEach(n => on ? off.delete(n) : off.add(n));
+    numbers.forEach(n => on ? off[kind].delete(n) : off[kind].add(n));
     render();
     return;
   }
-  await Promise.all(numbers.map(n => fetch("/api/build", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({ticket: n, on})})));
+  await Promise.all(numbers.map(n => fetch("/api/tick", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({ticket: n, tick: kind, on})})));
   await poll();
 }
-function renderSide(inRun) {
+
+// Ready to start: what Start will do, with counts that follow the ticks.
+function thisRun(views) {
+  const ticked = S.tickets.filter(t => t.ready && views.get(t.number).build.on);
+  const count = kind => ticked.filter(t => views.get(t.number)[kind].on).length;
+  return `<div class="panel side"><h2>This run</h2><div class="body">
+    <div class="tiles three"><div class="tile"><div class="k">To build</div><div class="v mono" id="n-build">${ticked.length}</div></div>
+    <div class="tile"><div class="k">Reviewed</div><div class="v mono" id="n-review">${count("review")}</div></div>
+    <div class="tile"><div class="k">Clicked</div><div class="v mono" id="n-clicks">${count("clicks")}</div></div></div>
+    <dl class="facts"><dt>Order</dt><dd class="mono" id="order">${ticked.length ? ticked.map(t => t.number).join(" → ") : "none"}</dd>
+    <dt>Rules</dt><dd>${esc(S.rules)}</dd>
+    <dt>Check</dt><dd class="mono">${esc(S.check)}</dd>
+    <dt>A failure</dt><dd>one fix session, then stop</dd></dl></div></div>`;
+}
+
+function renderSide(inRun, views) {
+  const before = S.running ? "" : thisRun(views);
   const cur = inRun.find(t => t.badge === "RUNNING");
   if (S.running && cur) {
     $("side").innerHTML = `<div class="panel side"><h2>Now building</h2><div class="body">
@@ -205,9 +248,9 @@ function renderSide(inRun) {
   }
   const ran = inRun.filter(t => t.started || ["SKIPPED", "STOPPED"].includes(t.badge));
   const last = ran[ran.length - 1];
-  if (!last) { $("side").innerHTML = `<div class="panel side"><h2>Last run</h2><div class="body empty">No run yet</div></div>`; return; }
+  if (!last) { $("side").innerHTML = before + `<div class="panel side"><h2>Last run</h2><div class="body empty">No run yet</div></div>`; return; }
   const stopped = S.run && S.run.stopped ? `<div class="sub no">Stopped: ${esc(S.run.stopped.why)}</div>` : "";
-  $("side").innerHTML = `<div class="panel side"><h2>Last run</h2><div class="body">
+  $("side").innerHTML = before + `<div class="panel side"><h2>Last run</h2><div class="body">
       <div><span class="mono">${last.number}</span> ${esc(last.title)} <span class="badge ${cls(last.badge)}">${last.badge}</span></div>
       <div class="sub">${last.seconds != null ? "Took " + dur(last.seconds) : ""}</div>${stopped}
       <div style="margin-top:12px">${checkList(last)}</div></div></div>
@@ -218,12 +261,13 @@ const checkList = t => t.checks && t.checks.length ? `<ul class="checks">${t.che
   `<li><span class="${c.passed ? "ok" : "no"}">${c.passed ? "✓" : "✗"}</span><span>${esc(c.name)}${c.passed ? "" : ` <span class="sub">${esc(c.detail)}</span>`}</span></li>`).join("")}</ul>` : "";
 
 async function start() {
-  const numbers = S.tickets.filter(t => t.ready && !off.has(t.number)).map(t => t.number);
+  const numbers = S.tickets.filter(t => t.ready && !off.build.has(t.number)).map(t => t.number);
   if (!numbers.length) return;
   starting = true; render();
-  const r = await fetch("/api/start", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({tickets: numbers})});
+  const body = {tickets: numbers, review_off: numbers.filter(n => off.review.has(n)), clicks_off: numbers.filter(n => off.clicks.has(n))};
+  const r = await fetch("/api/start", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
   starting = false;
-  if (r.ok) off.clear();
+  if (r.ok) KINDS.forEach(k => off[k].clear());
   await poll();
 }
 

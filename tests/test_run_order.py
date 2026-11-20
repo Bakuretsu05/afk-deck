@@ -56,6 +56,29 @@ class FoldRun(unittest.TestCase):
         ])
         self.assertEqual(run["tickets"]["01"]["state"], "RUNNING")
 
+    def test_review_and_clicks_ticks_from_start_to_the_tickets_turn(self):
+        run = record.fold([
+            {"t": "a", "event": "run started", "tickets": ["01", "03"], "review_off": ["03"], "clicks_off": []},
+            {"t": "b", "event": "tick", "ticket": "03", "tick": "clicks", "on": False},
+            {"t": "c", "event": "tick", "ticket": "01", "tick": "build", "on": False},
+            {"t": "d", "event": "ticket started", "ticket": "03", "title": "C", "review": False, "clicks": False},
+            {"t": "e", "event": "tick", "ticket": "03", "tick": "review", "on": True},
+        ])
+        t1, t3 = run["tickets"]["01"], run["tickets"]["03"]
+        self.assertEqual((t1["state"], t1["review"], t1["clicks"]), ("LEFT OUT", True, True))
+        self.assertEqual((t3["state"], t3["review"], t3["clicks"]), ("RUNNING", False, False))
+
+    def test_a_run_recorded_before_the_ticks_has_them_on(self):
+        run = record.fold([{"t": "a", "event": "run started", "tickets": ["01"]}])
+        self.assertEqual((run["tickets"]["01"]["review"], run["tickets"]["01"]["clicks"]), (True, True))
+
+
+class BadgeAfterChecks(unittest.TestCase):
+    def test_the_status_names_the_badge(self):
+        self.assertEqual(tickets.built_badge("built (2026-11-20)"), "BUILT")
+        self.assertEqual(tickets.built_badge("built, not reviewed (unattended run, 2026-11-20)"), "BUILT, NO REVIEW")
+        self.assertEqual(tickets.built_badge("held (waiting for a decision)"), "HELD")
+
 
 if __name__ == "__main__":
     unittest.main()
