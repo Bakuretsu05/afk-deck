@@ -90,8 +90,10 @@ failed on a test row", "account A, account B". Ticket numbers and times are fine
 in this folder on `main`, each in a fresh `claude -p`, and checks each (commit, Status, nothing
 uncommitted, no new failing test). Watch it with `afk-build-progress.ps1`; its logs are in
 `out\afk-build\`. Marvin may `/login` to another account at any time, mid-ticket included: the
-session carries on, and a limit wait carries on at once on the new account. While it runs the lanes
-below are unused, and no other session works in this folder.
+session carries on, and a limit wait carries on at once on the new account. It also runs in a lane
+(`afk-build.ps1 -Detach -Lane <x> -Tickets ...` from the lane's folder): its sessions commit on
+`lane-<x>` and never merge or claim; the lanes are merged into `main` once all have ended. No other
+session works in a folder a runner is using.
 
 ## Parallel lanes
 

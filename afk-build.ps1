@@ -31,7 +31,9 @@ param(
     [int]$Adopt = 0,
     [string]$Logs = '',
     # Tickets an earlier run in the same -Logs already built: listed as finished, not run again.
-    [string[]]$Before = @()
+    [string[]]$Before = @(),
+    # Run in a build lane's folder (make-lane.ps1): its sessions commit on lane-<x> and never merge.
+    [ValidateSet('', 'a', 'b', 'c')][string]$Lane = ''
 )
 $ErrorActionPreference = 'Stop'
 # powershell -File hands "57,59,58" over as one string.
@@ -54,6 +56,7 @@ if ($Detach) {
     if ($Resume) { $args2 += @('-Resume', $Resume) }
     if ($Adopt)  { $args2 += @('-Adopt', $Adopt) }
     if ($Before) { $args2 += @('-Before', ($Before -join ',')) }
+    if ($Lane)   { $args2 += @('-Lane', $Lane) }
     New-Item -ItemType Directory -Force $Logs | Out-Null
     # What the hidden runner prints, errors included. One file per start: a session started by an
     # earlier runner inherits that runner's handle on its file, so an adopting runner could not open it.
@@ -254,9 +257,16 @@ if ($adopted -and (Test-Path -LiteralPath $startTest)) {
 }
 Say ("Tests at the start: $($baseline.Line). Failing: " + $(if ($baseline.Failing) { $baseline.Failing -join ', ' } else { 'none' }))
 
+$port = @{ a = 8767; b = 8768; c = 8769 }[$Lane]
+$where = if ($Lane) {
+    "You are in build lane $Lane (CLAUDE.md ""Parallel lanes""), run unattended: stay in this folder and commit on its branch " +
+    "lane-$Lane. Do not merge, claim or touch main or another lane: the lanes are merged when all of them end. Your sample " +
+    "deck runs on port $($port) (make-lane.ps1 $Lane remakes the sample, afk-deck.bat out\sample-settings.json starts it); " +
+    "never start a deck on another port."
+} else { 'Work in this folder on main: no lanes, no branches.' }
 $rules = 'This is an unattended run (afk-build.ps1, decisions\0021): nobody answers questions until it ends. ' +
          'Where the ticket, design.md, decisions\ and CLAUDE.md are silent, take your recommendation and write it under ' +
-         'Comments as "decided without Marvin (unattended run)". Work in this folder on main: no lanes, no branches. ' +
+         'Comments as "decided without Marvin (unattended run)". ' + $where + ' ' +
          'Chrome: use the browser your account lists among this PC''s two (CLAUDE.md "This PC"); neither listed: write ' +
          '"not clicked (unattended run, <the real reason>)" under Comments and check the page through its HTML and endpoints. ' +
          'What only a real usage limit, login or account switch can show is proved on made-up samples; say so under Comments. ' +
