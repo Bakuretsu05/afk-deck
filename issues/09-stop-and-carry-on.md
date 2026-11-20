@@ -3,7 +3,7 @@
 # 09: Stop ends a session cleanly, and Carry on re-checks it, then resumes it
 
 **Category:** enhancement
-**Status:** ready-for-agent
+**Status:** in progress (lane b)
 **Blocked by:** 02
 **Design:** `design.md`: Stop and Carry on, The seven states (Stopped); `decisions\0015`.
 **Target:** the canvas's `Stopped` artboard.

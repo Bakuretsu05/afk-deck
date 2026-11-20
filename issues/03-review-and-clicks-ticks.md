@@ -3,7 +3,7 @@
 # 03: The Review and Clicks ticks reach each ticket's session
 
 **Category:** enhancement
-**Status:** ready-for-agent
+**Status:** in progress (lane a)
 **Blocked by:** 02
 **Design:** `design.md`: The words (Ticks), A ticket's session (the prompt), The page (the ticket
 table); `decisions\0003`, `0017` item 1.
