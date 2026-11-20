@@ -137,6 +137,7 @@ class Runner:
     def _run(self, run, numbers, review_off=(), clicks_off=()):
         keep_awake(True)
         done = threading.Event()
+        finished = False
         try:
             record.event(run, "run started", workspace=self.ws["name"], tickets=numbers,
                          review_off=list(review_off), clicks_off=list(clicks_off))
@@ -175,7 +176,7 @@ class Runner:
                     record.event(run, "run stopped", why=why)
                     return
             record.event(run, "run finished")
-            notice.send(run, "finish", notice.finish_text(record.fold(record.read_events(run))))
+            finished = True
         except Exception as e:  # the run stops, the program and the page stay up
             record.event(run, "run stopped", why=f"{type(e).__name__}: {e}")
         finally:
@@ -184,6 +185,11 @@ class Runner:
             with self.lock:
                 self.run = None
                 self.waiting, self.left_out, self.ticks = set(), set(), {}
+        if finished:  # outside the run's try: a notice that fails is its own record, never a stop
+            try:
+                notice.send(run, "finish", notice.finish_text(record.fold(record.read_events(run))))
+            except Exception as e:
+                record.event(run, "notice", what="finish", ok=False, error=f"{type(e).__name__}: {e}")
 
     def _ticket(self, run, ticket, base, ticks):
         """Builds and checks one ticket under its Review and Clicks ticks; returns its state and, if the

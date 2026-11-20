@@ -54,9 +54,17 @@ class Send(unittest.TestCase):
         self.assertFalse(e["ok"])
         self.assertIn("exit 2", e["error"])
 
+    def test_the_scripts_own_error_comes_back_as_its_message(self):
+        # Real PowerShell, XML it cannot load: it fails before any notice is shown.
+        with mock.patch.object(notice, "toast_xml", lambda title, text: "<not xml"):
+            notice.send("r1", "finish", "x").join(60)
+        [e] = [e for e in record.read_events("r1") if e["event"] == "notice"]
+        self.assertFalse(e["ok"])
+        self.assertTrue(e["error"].startswith("exit 1: "), e["error"])
+        self.assertNotIn("CLIXML", e["error"])
+
     def test_send_never_waits(self):
-        with mock.patch.object(notice, "POWERSHELL", sys.executable), \
-                mock.patch.object(notice.subprocess, "Popen") as popen:
+        with mock.patch.object(notice.subprocess, "Popen") as popen:
             popen.return_value.communicate.side_effect = lambda timeout: time.sleep(1) or (b"", b"")
             popen.return_value.returncode = 0
             t0 = time.monotonic()

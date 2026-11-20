@@ -49,6 +49,10 @@ reads the history, not the desktop). Clicked in Chrome (`bee0db11-...`): the run
 
 - The notice's title is "AFK Deck" and its text the banner's words ("Finished: N of M built").
 - A notice failing does not change the run's state; the run bar says it failed, in the bad color.
+- PowerShell gets 60 s to show a notice; longer is recorded as failed (on the notice's own thread,
+  so the run never waits).
+- The notice is sent after the run's own end, outside its `try`, so a notice that fails can never
+  turn a finished run into a stopped one (found by `/code-review`).
 - Only the finish sends one: a run that stops for another reason (a blocker, the first failed check
   before ticket 12 adds the fix session) sends none yet, as the ticket lists.
 

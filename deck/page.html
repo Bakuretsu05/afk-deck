@@ -172,7 +172,7 @@ function runBar(inRun) {
   const end = S.run.finished || (S.run.stopped && S.run.stopped.t);
   const time = S.running ? `${dur(since(S.run.started))} so far` : end ? `took ${dur((new Date(end) - new Date(S.run.started)) / 1000)}` : "";
   const how = S.running ? "" : S.run.finished ? "Finished" : S.run.stopped ? `Stopped: ${esc(S.run.stopped.why)}` : "";
-  // The latest Windows notice: who was told, and when.
+  // The latest Windows notice: sent or failed, and when.
   const n = (S.run.notices || []).slice(-1)[0];
   const told = !n ? "" : n.ok ? `<span id="told">Windows told at <span class="mono">${clock(n.t)}</span></span>`
     : `<span id="told" class="no">Windows notice failed at <span class="mono">${clock(n.t)}</span></span>`;
