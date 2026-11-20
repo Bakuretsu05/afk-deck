@@ -3,7 +3,7 @@
 # 12: A ticket that fails its checks gets one fix session, then the run stops
 
 **Category:** enhancement
-**Status:** ready-for-agent
+**Status:** built (unattended run, 2026-11-20)
 **Blocked by:** 03, 09
 **Design:** `design.md`: Fixing, The seven states (Fixing a ticket, Stopped); `decisions\0011`,
 `0014`.
@@ -20,9 +20,66 @@
 
 ## Acceptance criteria
 
-- [ ] On a sample ticket made to fail the check once, the fix session fixes it: FIXED, and the
+- [x] On a sample ticket made to fail the check once, the fix session fixes it: FIXED, and the
       ticket's Status, Comments and commit subject read as `design.md` says.
-- [ ] On one that cannot be fixed, the run stops after one fix; Carry on leaves it stopped.
-- [ ] Clicked in Chrome: Fixing, then Stopped with both tries.
+- [x] On one that cannot be fixed, the run stops after one fix; Carry on leaves it stopped.
+- [x] Clicked in Chrome: Fixing, then Stopped with both tries.
 
 ## Comments
+
+### Built (unattended run, 2026-11-20)
+
+- **What was built:**
+  - **One fix session:** when a ticket fails its checks, the program starts one fresh `claude -p`
+    under the ticket's ticks. Its prompt names the ticket file, the rules line, each failed check
+    with what it saw, the end of the check's output, the ticket session's reply, and the record from
+    `decisions\0014`. Its stream, stderr, reply and check output go to `<NN>-fix-*` files in the run
+    record. Its stages (Reading what failed, Fixing, Reviewing the fix, Committing, Checks again) are
+    read from its stream and never go back.
+  - The checks run again. Passing shows **FIXED** and the run goes on. A second failure shows
+    FAILED and stops the run ("NN failed its checks after its fix session: ...").
+  - **Carry on** re-checks the ticket. Still failing after its fix: it stays stopped, with no new
+    session. Failed but no fix yet (Stop came during the checks): it gets its fix. Stopped mid-fix:
+    the fix session resumes with `--resume`. A fix session left running by a program that died is
+    adopted, like ticket 10's.
+  - **Page:** the Fixing banner ("Fixing NN: its checks failed", the failed checks, `fix 1 of 1`,
+    **Stop**). The **Fix session** panel shows the stages with the time in each. **What failed**
+    shows the ticket session's checks and reply. The Stopped panel lists each try (ticket session,
+    fix session, re-check) with its time, what failed and **Its reply**, which stays open through
+    refreshes. FIXED and FIXING use the canvas's violet. FIXED counts as built.
+  - Sample: 06 is made to fail once and its fix session fixes it. 02 now fails its fix session too.
+  - Code: `deck\runner.py` (`_ticket`, `_try`, `fix_prompt`, `_recheck`), `deck\record.py`
+    (`fix started`, `fix stage`, tries with replies, the plan's `fix`), `deck\stream.py`
+    (`fix_stage`), `deck\app.py`, `deck\page.html`, `make-sample.py`. There are 20 new tests in
+    `tests\test_fix_session.py`; all 96 pass.
+- **Real runs on the sample, clicked in Chrome** (this PC's `b93d2a26`, lane port 8768):
+  1. 03 and 06 ticked, Start clicked. 03 BUILT. 06's session left `once.txt` uncommitted, so it
+     failed New commit, Status changed and Nothing uncommitted. The page showed "Fixing 06: its
+     checks failed", `fix 1 of 1`, the stages and What failed with the first reply. The fix session
+     made two commits, both `Ticket 06, fix session: New commit, Status changed, Nothing
+     uncommitted`. The Status read `built (unattended run, fixed by a fix session, 2026-11-20)` and
+     the Comments read "Fixed by a fix session: ...; changed once.txt; commit cb268c5". 06 FIXED,
+     "2 of 2 built", Finished.
+  2. 02 and 99 ticked, Start clicked. 02 failed, then its fix session failed: Stopped, "0 of 2
+     built", with both tries and their replies. **Carry on from 02** was clicked: a re-check, no
+     new session, "02 still fails its checks after its fix session", still stopped, 99 still
+     waiting.
+- **Decided without Marvin (unattended run):**
+  1. A fix is judged as the whole ticket, against the tree from before its first session. The fix
+     session is fresh, not resumed, and its prompt is not `/implement` (`decisions\0024`; the
+     number skips 0022 and 0023, which main and this lane both use).
+  2. The Comments need the fix's commit hash, so the prompt asks for two commits with the same
+     subject: the fix, then its Status and Comments.
+  3. The Windows notice of a second failure is recorded as a `notice due` event. Ticket 06 sends it
+     and can say "who was told" on the Stopped banner.
+  4. A Stop during the checks of a failed ticket starts no fix. Carry on gives it the fix.
+  5. The checks do not verify the Status wording or the commit subject, only that they changed.
+- **Proved only on made-up samples:** a fix stopped mid-work, a fix adopted after a crash, and a
+  failure with no fix yet on Carry on (`tests\test_fix_session.py`). None of this needs a limit, a
+  login or an account switch.
+- **Review** (`/code-review`, two axes). Fixed: an adopted fix's time was counted twice, and the
+  carry field `fixed` is now `fix_started`. Left as is: the stage names are listed in both Python
+  and the page, the "active" state set appears in several places, and `_try` takes many arguments.
+- **What to click:** `afk-deck.bat out\sample-settings.json` in lane b (port 8768, the sample remade
+  by `make-sample.py 8768`). Tick 06 alone and click Start: watch Fixing, then FIXED. Then tick 02
+  and click Start: Stopped with two tries. Click **Carry on from 02**: it stays stopped.

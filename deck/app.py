@@ -18,10 +18,14 @@ def state(ws, runner):
     run = record.fold(events) if run_id else None
     rows = {}
     carry = None
+
+    def text(name):  # a file of the run's record, or None
+        return record.read_text(run_id, name) if name else None
     if run and not run["finished"] and not runner.busy:
         plan = record.carry_plan(events)
         if plan:  # what Carry on will do, and what is left
             carry = {k: plan[k] for k in ("ticket", "state", "recheck", "session_id", "why")}
+            carry["fix_started"] = plan["fix"] is not None  # its one fix session has started
             carry["next"] = plan["ticket"] or next((n for n in plan["rest"] if n not in plan["left_out"]), None)
             carry["left"] = ([plan["ticket"]] if plan["recheck"] else []) + [
                 n for n in plan["rest"] if n not in plan["left_out"]]
@@ -31,15 +35,18 @@ def state(ws, runner):
         for nn in run["order"]:
             t = run["tickets"][nn]
             badge = t["state"]
-            if badge == "RUNNING" and run["stopped"]:
+            if badge in ("RUNNING", "FIXING") and run["stopped"]:
                 badge = "STOPPED"
             known = all_tickets.get(nn, tickets.Ticket(nn, ""))
-            reply = record.read_text(run_id, t["reply_file"]) if t.get("reply_file") else None
+            reply = text(t.get("reply_file"))
+            tries = [dict(x, reply=text(x.get("reply_file"))) for x in t.get("tries", [])]
+            fix = t.get("fix") and dict(t["fix"], first_checks=t["first"]["checks"],
+                                        first_reply=text(t["first"]["reply_file"]))
             rows[nn] = {"number": nn, "title": t.get("title") or known.title, "blocked_by": known.blocked_by,
                         "badge": badge, "review": t.get("review", True), "clicks": t.get("clicks", True),
                         "started": t.get("started"), "seconds": t.get("seconds"),
                         "failed": t.get("failed", []), "checks": t.get("checks", []), "reply": reply,
-                        "tries": t.get("tries", []), "session_id": t.get("session_id"),
+                        "tries": tries, "fix": fix, "session_id": t.get("session_id"),
                         "in_run": True, "ready": False}
     for t in all_tickets.values():
         if t.number in rows:  # in the last run: keeps its badge, and can be ticked again while still ready

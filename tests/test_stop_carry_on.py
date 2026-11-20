@@ -35,7 +35,8 @@ class FoldStop(unittest.TestCase):
         self.assertEqual((t["state"], t["session_id"], t["failed"], t["seconds"]),
                          ("STOPPED", "s-1", ["Stop clicked"], 40))
         self.assertEqual(run["stopped"], {"t": "e", "why": "Stop clicked"})
-        self.assertEqual(t["tries"], [{"t": "e", "kind": "Ticket session", "state": "STOPPED", "failed": ["Stop clicked"]}])
+        self.assertEqual(t["tries"], [{"t": "e", "kind": "Ticket session", "state": "STOPPED", "failed": ["Stop clicked"],
+                                       "reply_file": None}])
 
     def test_stop_asked_shows_until_the_run_stops(self):
         run = record.fold(a_run(started("01"), {"t": "d", "event": "stop asked"}))
@@ -209,9 +210,9 @@ class Recheck(unittest.TestCase):
     def git(self, *args):
         return subprocess.run(["git", "-C", self.repo, *args], check=True, capture_output=True, text=True).stdout
 
-    def plan(self, state="STOPPED", failed=()):
+    def plan(self, state="STOPPED", failed=(), fix=None):
         return {"ticket": "01", "state": state, "recheck": True, "session_id": "s-1", "why": "Stop clicked",
-                "seconds": 40, "failed": list(failed), "started": {"file": "01-a.md", "title": "A", "status": "ready-for-agent",
+                "seconds": 40, "failed": list(failed), "fix": fix, "started": {"file": "01-a.md", "title": "A", "status": "ready-for-agent",
                                            "head": self.head, "dirty_before": [], "review": True, "clicks": True}}
 
     def test_committed_before_stop_counts_as_built_with_no_session(self):
@@ -232,12 +233,14 @@ class Recheck(unittest.TestCase):
     def test_a_failed_ticket_that_did_not_end_cleanly_stays_failed_though_it_committed(self):
         self.write(self.ticket, "# 01: A\n\n**Status:** built (2026-11-20)\n")
         self.git("commit", "-q", "-am", "Ticket 01")
-        why = self.r._recheck("run-x", self.plan("FAILED", [runner.checks.CLEAN]), runner.checks.CheckOutput())
-        self.assertEqual(why, f"01 still fails its checks: {runner.checks.CLEAN}")
+        fix = {"failed": [runner.checks.CLEAN], "details": {}}
+        why = self.r._recheck("run-x", self.plan("FAILED", [runner.checks.CLEAN], fix), runner.checks.CheckOutput())
+        self.assertEqual(why, f"01 still fails its checks after its fix session: {runner.checks.CLEAN}")
 
-    def test_a_failed_ticket_that_still_fails_stays_stopped(self):
-        why = self.r._recheck("run-x", self.plan("FAILED"), runner.checks.CheckOutput())
-        self.assertIn("01 still fails its checks", why)
+    def test_a_failed_ticket_that_still_fails_after_its_fix_stays_stopped(self):
+        fix = {"failed": [runner.checks.COMMIT], "details": {}}
+        why = self.r._recheck("run-x", self.plan("FAILED", fix=fix), runner.checks.CheckOutput())
+        self.assertIn("01 still fails its checks after its fix session", why)
         self.assertEqual(self.sessions, [])
 
 

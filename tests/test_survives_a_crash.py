@@ -219,7 +219,7 @@ class AdoptedTicketIsChecked(unittest.TestCase):
     def test_the_adopted_session_is_watched_then_checked(self):
         r = runner.Runner({"name": "w", "repo": OUT, "tickets": "t"})
         calls = []
-        r._watch = lambda run, nn, p, sess, known_id=None: calls.append(("watch", sess["pid"], known_id)) or (
+        r._watch = lambda run, nn, p, sess, known_id=None, fix=False: calls.append(("watch", sess["pid"], known_id)) or (
             0, stream.Stream(session_id="s-1", reply="ok"), False)
         r._checks = lambda *a, **k: calls.append(("checks", k["session"][0])) or []
         r._session = lambda *a, **k: self.fail("an adopted ticket starts no session")
