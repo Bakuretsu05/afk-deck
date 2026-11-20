@@ -1,4 +1,8 @@
-r"""Starts the deck: `python\python.exe -B -m deck [settings.json]`. A second start finds the port taken."""
+r"""Starts the deck: `python\python.exe -B -m deck [settings.json]`. A second start finds the port taken.
+
+`python\python.exe -B -m deck --port [settings.json]` only prints the port the settings give (8766
+unless the entry says `port`, as a build lane's sample settings do).
+"""
 import json
 import os
 import socket
@@ -9,16 +13,25 @@ from deck import record
 PORT = 8766
 
 
-def main():
-    settings = sys.argv[1] if len(sys.argv) > 1 else os.path.join(record.ROOT, "deck-settings.json")
+def load(argv):
+    settings = argv[0] if argv else os.path.join(record.ROOT, "deck-settings.json")
     with open(settings, encoding="utf-8") as f:
         ws = json.load(f)["workspaces"][0]
+    return settings, ws, int(ws.get("port", PORT))
+
+
+def main():
+    args = sys.argv[1:]
+    if args[:1] == ["--port"]:
+        print(load(args[1:])[2])
+        return
+    settings, ws, port = load(args)
 
     probe = socket.socket()
     try:
-        probe.bind(("127.0.0.1", PORT))
+        probe.bind(("127.0.0.1", port))
     except OSError:
-        print(f"AFK Deck is already up on {PORT}")
+        print(f"AFK Deck is already up on {port}")
         return
     finally:
         probe.close()
@@ -30,8 +43,8 @@ def main():
         sys.stdout = sys.stderr = log
 
     from deck.app import make_app
-    print(f"{record.now()} AFK Deck on http://127.0.0.1:{PORT}, workspace {ws['name']}, settings {settings}")
-    make_app(ws).run(host="127.0.0.1", port=PORT, threaded=True)
+    print(f"{record.now()} AFK Deck on http://127.0.0.1:{port}, workspace {ws['name']}, settings {settings}")
+    make_app(ws).run(host="127.0.0.1", port=port, threaded=True)
 
 
 if __name__ == "__main__":

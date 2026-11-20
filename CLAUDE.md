@@ -81,8 +81,28 @@ failed on a test row", "account A, account B". Ticket numbers and times are fine
 - **"Hand off" means `/handoff`.** Builder agents only when he names them.
 - **Closing a ticket:** `**Status:** built (<YYYY-MM-DD>)` and a Comments entry (what was built,
   what was decided without him, what he should click). He marks `done` after clicking it himself.
-- **Git is local only.** No remote, no push, no branches unless he asks. Commit before any
-  irreversible act.
+- **Git is local only.** No remote, no push, no branches unless he asks (the lanes' `lane-a`,
+  `lane-b`, `lane-c` are his ask). Commit before any irreversible act.
+
+## Parallel lanes
+
+Up to three sessions build tickets at once, each in its own lane (`decisions\0020`): a git worktree
+at `C:\Users\Marvin.Chandra\Desktop\afk-deck-lanes\<a|b|c>` on branch `lane-<a|b|c>`, made or
+refreshed by `make-lane.ps1 <a|b|c>`. A lane has its own `out\` and `runs\`, shares the main
+folder's `python\`, and its sample deck runs on its own port (a 8767, b 8768, c 8769), started with
+`afk-deck.bat out\sample-settings.json` from the lane folder. Never start a deck on another lane's
+port or touch another lane's folder. Nobody works in the main folder while lanes run; it only takes
+merges and claims.
+
+- **Claimed:** a ticket a lane is building has `**Status:** in progress (lane <x>)` on `main`.
+- **Closing,** after the ticket's own close in the lane: commit on `lane-<x>`; `git merge main` in
+  the lane (resolve any conflict, run the tests again, click again if `page.html` conflicted, commit);
+  then `git -C C:\Users\Marvin.Chandra\Desktop\afk-deck merge --ff-only lane-<x>`. Refused because
+  `main` moved: merge `main` again and repeat.
+- **The next prompt:** in the main folder, the lowest-numbered `ready-for-agent` ticket whose blockers
+  are all `built` or `done` on `main`. Claim it there (Status `in progress (lane <x>)`, commit by
+  path, `git commit -F`), `git merge main` in the lane, and give its prompt for the same lane. None
+  free: say which claimed ticket it waits for.
 
 ## This PC
 

@@ -3,7 +3,7 @@ ready tickets (01, 03, 99 build cleanly; 02 is made to fail its commit check; 04
 05, blocked by 04, is skipped; 100 waits on 99; 101 waits on 02, so it stops a run 02 is not built
 in), a check command that prints a failing row and a summary line, and out\sample-settings.json.
 
-    python\python.exe -B make-sample.py
+    python\python.exe -B make-sample.py [port]    (a build lane passes its own; 8766 otherwise)
     afk-deck.bat out\sample-settings.json
 """
 import json
@@ -128,6 +128,7 @@ def main():
                   "failing": r"^Row (\d+),", "summary": "samples answer"},
         "rules": "Read RULES.md first.",
         "browsers": [],
+        **({"port": int(sys.argv[1])} if len(sys.argv) > 1 else {}),
     }]}
     with open(os.path.join(OUT, "sample-settings.json"), "w", encoding="utf-8") as f:
         json.dump(settings, f, indent=2)
