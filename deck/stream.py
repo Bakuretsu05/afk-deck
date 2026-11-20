@@ -31,3 +31,25 @@ def read_stream(lines):
     for raw in lines:
         read_line(s, raw)
     return s
+
+
+class Tail:
+    """The complete lines a file gains from byte `offset` on, read with sharing so the session writing it
+    is never blocked; a line still being written waits for its end (or for `final`)."""
+
+    def __init__(self, path, offset=0):
+        self.path, self.pos, self.buf = path, offset, b""
+
+    def lines(self, final=False):
+        try:
+            with open(self.path, "rb") as f:
+                f.seek(self.pos)
+                data = f.read()
+        except OSError:
+            data = b""
+        self.pos += len(data)
+        *done, self.buf = (self.buf + data).split(b"\n")
+        if final and self.buf.strip():
+            done.append(self.buf)
+            self.buf = b""
+        return [d.decode("utf-8", errors="replace").rstrip("\r") for d in done]

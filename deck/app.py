@@ -26,8 +26,8 @@ def state(ws, runner):
             carry["left"] = ([plan["ticket"]] if plan["recheck"] else []) + [
                 n for n in plan["rest"] if n not in plan["left_out"]]
     if run:
-        if not run["finished"] and not run["stopped"] and runner.run != run_id:
-            run["stopped"] = {"t": None, "why": "the program stopped"}
+        if not run["finished"] and not run["stopped"] and runner.run != run_id:  # a crash or a restart
+            run["stopped"] = {"t": record.last_time(events), "why": "the program stopped", "program": True}
         for nn in run["order"]:
             t = run["tickets"][nn]
             badge = t["state"]
@@ -62,6 +62,7 @@ def state(ws, runner):
 def make_app(ws):
     app = Flask(__name__)
     runner = Runner(ws)
+    runner.recover()  # after a crash or a restart: adopts a session still running, or shows the run stopped
 
     @app.get("/")
     def page():

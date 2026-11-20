@@ -85,6 +85,39 @@ def read_events(run):
     return out
 
 
+def mend(run):
+    """Closes a last line a crash cut short (no newline at its end), so the next event starts on a line
+    of its own. A cut line that does not parse is skipped by every reader and recorded in a "torn line
+    skipped" event; returns its text, or None."""
+    p = path(run, EVENTS)
+    try:
+        with open(p, "rb") as f:
+            data = f.read()
+    except OSError:
+        return None
+    if not data or data.endswith(b"\n"):
+        return None
+
+    def close():
+        with open(p, "ab") as f:
+            f.write(b"\n")
+    retry(close)
+    torn = data[data.rfind(b"\n") + 1:]
+    try:
+        json.loads(torn)
+        return None  # cut just before its newline: a whole event
+    except ValueError:
+        pass
+    text = torn.decode("utf-8", errors="replace")
+    event(run, "torn line skipped", text=text[:200], bytes=len(torn))
+    return text
+
+
+def last_time(events):
+    """The time of the last event the run wrote (not one a restart wrote while mending), or None."""
+    return next((e["t"] for e in reversed(events) if e.get("t") and e.get("event") != "torn line skipped"), None)
+
+
 def fold(events):
     """The run's state from its events: when it started, whether it finished, each ticket's state.
 
@@ -124,7 +157,7 @@ def fold(events):
             failed = e.get("failed", [])
             run["tickets"][nn].setdefault("tries", []).append(
                 {"t": e["t"], "kind": "Re-check", "state": "failed" if failed else "passed", "failed": failed})
-        elif kind == "run carried on":
+        elif kind in ("run carried on", "run adopted"):
             run["stopped"] = run["stopping"] = None
         elif kind in ("tick", "build tick"):  # "build tick": runs recorded before the Review and Clicks ticks
             t, which = run["tickets"].get(nn), e.get("tick", "build")
@@ -173,12 +206,14 @@ def carry_plan(events):
     run = fold(events)
     if run["finished"] or not run["started"]:
         return None
-    starts, baseline, pid = {}, None, None
+    starts, baseline, session = {}, None, None
     for e in events:
         if e.get("event") == "ticket started":
             starts[e.get("ticket")] = e
         elif e.get("event") == "session started":
-            pid = e.get("pid")
+            session = e
+        elif e.get("event") == "session ended":
+            session = None
         elif e.get("event") == "baseline":
             baseline = e.get("failing", [])
     ts, order = run["tickets"], run["order"]
@@ -192,7 +227,9 @@ def carry_plan(events):
     return {
         "ticket": at, "state": t.get("state"), "recheck": at in starts, "started": starts.get(at),
         "session_id": t.get("session_id"), "seconds": t.get("seconds") or 0, "failed": t.get("failed", []),
-        "pid": pid,  # the last session's process, which a program that died may have left running
+        # The "session started" event of a session with no end recorded: a program that died may have
+        # left it running (its pid, its process's creation time, where its stream starts).
+        "session": session,
         "why": why or ("the program stopped" if t.get("state") == "RUNNING" else (run["stopped"] or {}).get("why", "")),
         "rest": rest, "left_out": [n for n in rest if ts[n]["state"] == "LEFT OUT"],
         "ticks": {n: {"review": ts[n].get("review", True), "clicks": ts[n].get("clicks", True)} for n in rest},

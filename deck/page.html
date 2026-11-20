@@ -171,8 +171,9 @@ function runBar(inRun) {
   if (carry) {  // the Stopped banner: why, what is left, the time; Carry on from NN
     const left = carry.left.length ? carry.left.join(" → ") : "none";
     const at = S.run.stopped && S.run.stopped.t;
-    bar.innerHTML = `<div class="grow"><div class="big" id="stopped-why">Stopped: ${esc(S.run.stopped ? S.run.stopped.why : carry.why)}</div>${segs}
-      <div class="sub"><span id="built">${built} of ${counted.length} built</span> · Left <span class="mono" id="left">${left}</span>${at ? ` · stopped <span class="mono" id="stopped-at">${clock(at)}</span>` : ""}</div></div>
+    const why = S.run.stopped ? S.run.stopped.why + (S.run.stopped.program && at ? " at " + clock(at) : "") : carry.why;
+    bar.innerHTML = `<div class="grow"><div class="big" id="stopped-why">Stopped: ${esc(why)}</div>${segs}
+      <div class="sub"><span id="built">${built} of ${counted.length} built</span> · Left <span class="mono" id="left">${left}</span>${at && !S.run.stopped.program ? ` · stopped <span class="mono" id="stopped-at">${clock(at)}</span>` : ""}</div></div>
       <button id="carry" ${acting ? "disabled" : ""}>${carry.next ? `Carry on from ${carry.next}` : "Carry on"}</button>`;
     $("carry").onclick = carryOn;
     return;

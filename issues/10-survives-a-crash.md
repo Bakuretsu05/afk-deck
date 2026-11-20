@@ -3,7 +3,7 @@
 # 10: After a crash or a restart the program knows where it stopped
 
 **Category:** enhancement
-**Status:** ready-for-agent
+**Status:** built (unattended run, 2026-11-20)
 **Blocked by:** 09
 **Design:** `design.md`: Stop and Carry on (after a crash or a restart), The records (run record).
 
@@ -17,8 +17,65 @@
 
 ## Acceptance criteria
 
-- [ ] On a sample run, killing the program mid-ticket and starting it again: the page shows the same
+- [x] On a sample run, killing the program mid-ticket and starting it again: the page shows the same
       run, the session is adopted, and the ticket is checked when it ends.
-- [ ] Killing both the program and the session: the page shows Stopped, and Carry on resumes.
+- [x] Killing both the program and the session: the page shows Stopped, and Carry on resumes.
 
 ## Comments
+
+### Built (unattended run, 2026-11-20)
+
+- **What was built:**
+  - **Detached sessions:** a session's stdout and stderr go straight to its files in the run
+    record (no pipe to the program), started in its own process group (and out of the program's
+    job when it is in one that allows it). The program follows the stream by reading the file
+    from the byte the session started at (`stream.Tail`). The "session started" event now holds
+    the pid, the process's creation time and that byte (`stream_from`).
+  - **On start** (`Runner.recover`, called by `make_app`): the latest run is mended, then rebuilt
+    from `events.jsonl`. A session with no "session ended" whose process is still the one recorded
+    (same pid and creation time, so a reused pid is never taken for it) is adopted. A "run adopted"
+    event is written, the session is watched to its end through a handle (its exit code kept),
+    then the five checks run as usual and the run goes on. Otherwise the run shows Stopped, "the
+    program stopped at <time of its last event>", with **Carry on**, which re-checks and resumes
+    (ticket 09).
+  - **Torn line:** a last line with no newline is closed. If it does not parse, it is skipped
+    and recorded as "torn line skipped" (its first 200 characters and its size).
+  - Code: `deck\runner.py` (`adopt`, `Adopted`, `created`, `detached_flags`, `recover`, `_adopt`,
+    `_start`, `_watch`), `deck\record.py` (`mend`, `last_time`, `carry_plan`'s `session`),
+    `deck\stream.py` (`Tail`), `deck\app.py`, `deck\page.html`. 17 new tests in
+    `tests\test_survives_a_crash.py`, 76 in all, all pass.
+- **Real runs on the sample (lane port 8768):**
+  1. 01 and 03 started, and the program (`pythonw`) was killed 15 s into 01. `claude.exe` lived
+     on. On restart, "run adopted" came at once; the session ended 2 s later with exit 0 (read
+     from the adopted process), the five checks passed, 01 BUILT, then 03 BUILT, Finished. The
+     page in Chrome (`bee0db11`) showed the same run running: 01 BUILT, 03 RUNNING, **Stop**.
+     Repeated after the review fixes on 01 alone: adopted at 11:24:13, BUILT.
+  2. 99 and 100 started, then both the program and the session's tree were killed. On restart the
+     page in Chrome read "Stopped: the program stopped at 11:18 AM", 99 STOPPED, **Carry on from
+     99**. After the click it showed 99 RUNNING and **Stop**. The re-check failed (New commit,
+     Status changed), so the same session `e2f65be6` resumed. 99 BUILT, then 100 BUILT.
+- **Decided without Marvin (unattended run):**
+  1. "The program stopped at <time>" is the time of the run's last event. During a long quiet
+     session that can be well before the real crash. An event written by the restart (a torn
+     line) does not count.
+  2. A session that ended between the crash and the restart is not adopted: the run shows
+     Stopped, and Carry on re-checks it without "ended cleanly" (as `decisions\0022` does for
+     Stop). Its stream is on disk, but reading it after the fact was left out (MVP). The same holds
+     for a crash during the checks.
+  3. An adopted ticket's Time counts from its "ticket started" event, so the downtime counts.
+     The 8 hours of "ran too long" count from the session's own start.
+  4. A program that dies between starting a session and recording it leaves that session
+     unrecorded (a window of a few milliseconds). Carry on could then start a second one; it was
+     left as is.
+- **Proved only on made-up samples:** the torn line (unit tests on a cut `events.jsonl`; no real
+  crash cut a write here). None of this needs a limit, a login or an account switch.
+- **Review** (`/code-review`, two axes). Fixed: a failed wait no longer loops forever, the
+  adopted handle is closed explicitly, the stop time is not shown twice, the restart's own event
+  does not move the stop time, the shared rebuild of the stopped ticket is one function, and the
+  job constants are named. Left as is: off Windows, `alive` is always False (this program runs on
+  Windows only); the process-control tests spawn real Python children, not `claude`.
+- **What to click:** remake the sample (`python\python.exe -B make-sample.py 8768`), start
+  `afk-deck.bat out\sample-settings.json`, tick 01 and click Start. About 10 s in, end
+  `pythonw.exe` in Task Manager (leave `claude.exe`) and run `afk-deck.bat` again: the page shows
+  01 RUNNING with **Stop**, then BUILT. Do it again and end `claude.exe` as well: the page shows
+  "Stopped: the program stopped at <time>" and **Carry on from 01**, which builds it.

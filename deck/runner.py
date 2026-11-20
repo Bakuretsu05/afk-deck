@@ -3,6 +3,7 @@ and the five checks. A failed check, a blocker not built, a ticket that ran too 
 run; Carry on re-checks the ticket it stopped at, resumes its session if it was stopped mid-work, and
 goes on."""
 import ctypes
+import datetime
 import os
 import subprocess
 import sys
@@ -16,6 +17,15 @@ CLEARED = ("AI_AGENT", "__PM_AI_MONITORED", "CLAUDECODE", "CLAUDE_PID")
 CLEARED_PREFIX = "CLAUDE_CODE_"
 SESSION_SETTINGS = os.path.join(record.ROOT, "session-settings.json")
 TOO_LONG = 8 * 3600  # seconds of one session before its tree is ended and the run stops
+TAIL_EVERY = 0.5  # seconds between two reads of a running session's stream
+
+
+def wall(t):
+    """A record time (ISO 8601) as Unix seconds; now when it is missing or unreadable."""
+    try:
+        return datetime.datetime.fromisoformat(t).timestamp()
+    except (TypeError, ValueError):
+        return time.time()
 
 
 def session_env():
@@ -46,6 +56,13 @@ def carry_prompt(ws, ticket, why):
             "Carry on from where you stopped, under the same rules.")
 
 
+def stopped_ticket(plan):
+    """The ticket a run stopped at, as its last start recorded it, and the ticks it was started with."""
+    info = plan["started"]
+    return (tickets.Ticket(plan["ticket"], info["file"], info.get("title", ""), info.get("status", "")),
+            {"review": info.get("review", True), "clicks": info.get("clicks", True)})
+
+
 def session_command(text, resume=None):
     return ([claude_exe(), "-p", text] + (["--resume", resume] if resume else [])
             + ["--permission-mode", "dontAsk", "--settings", SESSION_SETTINGS, "--chrome",
@@ -59,25 +76,115 @@ def keep_awake(on):
         ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS | (ES_SYSTEM_REQUIRED if on else 0))
 
 
-def alive(pid):
-    """Whether process `pid` is still running (Windows; elsewhere, whether it exists)."""
-    if not pid:
-        return False
-    if sys.platform != "win32":
-        try:
-            os.kill(pid, 0)
-            return True
-        except OSError:
-            return False
-    k = ctypes.windll.kernel32
-    h = k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-    if not h:
-        return False
+QUERY, SYNCHRONIZE, STILL_ACTIVE, INFINITE, WAIT_TIMEOUT = 0x1000, 0x00100000, 259, 0xFFFFFFFF, 0x102
+# A job's extended limits (QueryInformationJobObject class 9): LimitFlags sits at byte 16.
+JOB_EXTENDED_LIMITS, LIMIT_FLAGS_AT, BREAKAWAY_OK, SILENT_BREAKAWAY_OK = 9, 16, 0x800, 0x1000
+CREATE_BREAKAWAY_FROM_JOB = 0x01000000
+
+
+def _kernel32():
+    from ctypes import wintypes
+    k = ctypes.WinDLL("kernel32")
+    k.OpenProcess.restype, k.OpenProcess.argtypes = wintypes.HANDLE, (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    k.CloseHandle.argtypes = (wintypes.HANDLE,)
+    k.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+    k.WaitForSingleObject.restype, k.WaitForSingleObject.argtypes = wintypes.DWORD, (wintypes.HANDLE, wintypes.DWORD)
+    k.GetProcessTimes.argtypes = (wintypes.HANDLE,) + (ctypes.POINTER(ctypes.c_ulonglong),) * 4
+    k.IsProcessInJob.argtypes = (wintypes.HANDLE, wintypes.HANDLE, ctypes.POINTER(wintypes.BOOL))
+    k.GetCurrentProcess.restype = wintypes.HANDLE
+    k.QueryInformationJobObject.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+                                            ctypes.c_void_p)
+    return k
+
+
+K32 = _kernel32() if sys.platform == "win32" else None
+
+
+def _exit_code(h):
     code = ctypes.c_ulong()
+    return code.value if K32.GetExitCodeProcess(h, ctypes.byref(code)) else None
+
+
+def _created(h):
+    t = [ctypes.c_ulonglong() for _ in range(4)]
+    return t[0].value if K32.GetProcessTimes(h, *(ctypes.byref(x) for x in t)) else None
+
+
+def created(pid):
+    """When process `pid` was created (a Windows FILETIME, a number), or None. With its pid it names one
+    process: Windows gives an ended process's number to others."""
+    if not K32 or not pid:
+        return None
+    h = K32.OpenProcess(QUERY, False, pid)
+    if not h:
+        return None
     try:
-        return bool(k.GetExitCodeProcess(h, ctypes.byref(code))) and code.value == 259  # STILL_ACTIVE
+        return _created(h)
     finally:
-        k.CloseHandle(h)
+        K32.CloseHandle(h)
+
+
+class Adopted:
+    """A session the program did not start: one a program that died left running. Has the `pid`, `poll`
+    and `wait` of a Popen, read through a handle taken while it runs (so its exit code is kept)."""
+
+    def __init__(self, pid, handle):
+        self.pid, self.handle = pid, handle
+
+    def poll(self):
+        if K32.WaitForSingleObject(self.handle, 0) == WAIT_TIMEOUT:
+            return None
+        return self.wait()  # ended, or the wait failed: never a loop that cannot end
+
+    def wait(self):
+        K32.WaitForSingleObject(self.handle, INFINITE)
+        code = _exit_code(self.handle)
+        return 1 if code in (None, STILL_ACTIVE) else code
+
+    def close(self):
+        if K32 and self.handle:
+            K32.CloseHandle(self.handle)
+            self.handle = None
+
+    __del__ = close
+
+
+def adopt(pid, created_at=None):
+    """The running process `pid`, if it is the one the record names (created when it says, when it says);
+    None when it has ended or the number is another process's now."""
+    if not K32 or not pid:
+        return None
+    h = K32.OpenProcess(QUERY | SYNCHRONIZE, False, pid)
+    if not h:
+        return None
+    if _exit_code(h) != STILL_ACTIVE or (created_at is not None and _created(h) != created_at):
+        K32.CloseHandle(h)
+        return None
+    return Adopted(pid, h)
+
+
+def alive(pid, created_at=None):
+    """Whether process `pid` (created at `created_at`, if given) is still running."""
+    p = adopt(pid, created_at)
+    if p:
+        p.close()
+    return bool(p)
+
+
+def detached_flags():
+    """How a session starts so it outlives the program: no window, its own process group, and out of the
+    program's job when it is in one that lets a child leave (a job's end would end the session too)."""
+    flags = checks.NO_WINDOW | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    if not K32:
+        return flags
+    in_job = ctypes.c_long()
+    if K32.IsProcessInJob(K32.GetCurrentProcess(), None, ctypes.byref(in_job)) and in_job.value:
+        info = (ctypes.c_ubyte * 256)()
+        if K32.QueryInformationJobObject(None, JOB_EXTENDED_LIMITS, info, ctypes.sizeof(info), None):
+            limits = int.from_bytes(bytes(info[LIMIT_FLAGS_AT:LIMIT_FLAGS_AT + 4]), "little")
+            if limits & BREAKAWAY_OK and not limits & SILENT_BREAKAWAY_OK:
+                flags |= CREATE_BREAKAWAY_FROM_JOB
+    return flags
 
 
 def kill_tree(pid):
@@ -134,14 +241,40 @@ class Runner:
                 return None
             run = record.latest_run()
             plan = record.carry_plan(record.read_events(run)) if run else None
-            if not plan or alive(plan["pid"]):  # its session outlived the program: never two on one tree
+            sess = (plan or {}).get("session") or {}
+            if not plan or alive(sess.get("pid"), sess.get("created")):  # never two sessions on one tree
                 return None
-            self.run, self.stopping, self.proc = run, False, None
-            self.left_out = set(plan["left_out"])
-            self.waiting = set(plan["rest"]) - self.left_out
-            self.ticks = {n: dict(plan["ticks"][n]) for n in plan["rest"]}
+            self._take_over(run, plan)
         threading.Thread(target=self._carry, args=(run, plan), daemon=True).start()
         return run
+
+    def recover(self):
+        """On the program's start: the latest run that did not finish, rebuilt from its record (a torn last
+        line closed and recorded first). A session it left running is adopted and watched to its end, then
+        checked as usual, and the run goes on; otherwise the run stays stopped, with Carry on. Returns the
+        adopted run's id, or None."""
+        with self.lock:
+            run = None if self.run else record.latest_run()
+            if not run:
+                return None
+            record.mend(run)
+            plan = record.carry_plan(record.read_events(run))
+            sess = (plan or {}).get("session")
+            if not sess or plan["state"] != "RUNNING" or sess.get("ticket") != plan["ticket"] or not plan["started"]:
+                return None
+            proc = adopt(sess.get("pid"), sess.get("created"))
+            if not proc:
+                return None
+            self._take_over(run, plan)
+        threading.Thread(target=self._adopt, args=(run, plan, proc), daemon=True).start()
+        return run
+
+    def _take_over(self, run, plan):
+        """Makes `run` this program's run again, its waiting tickets and their ticks as its record has them."""
+        self.run, self.stopping, self.proc = run, False, None
+        self.left_out = set(plan["left_out"])
+        self.waiting = set(plan["rest"]) - self.left_out
+        self.ticks = {n: dict(plan["ticks"][n]) for n in plan["rest"]}
 
     def set_tick(self, nn, which, on):
         """A waiting ticket's Build, Review or Clicks tick during the run; False once it has started, when
@@ -200,11 +333,24 @@ class Runner:
             return self._loop(run, numbers, self._baseline(run), set())
         self._drive(run, work)
 
+    def _base(self, run, plan):
+        return (checks.CheckOutput(failing=list(plan["baseline"])) if plan["baseline"] is not None
+                else self._baseline(run))
+
+    def _adopt(self, run, plan, proc):
+        """Watches the session a program that died left running, checks its ticket, and goes on."""
+        def work():
+            record.event(run, "run adopted", ticket=plan["ticket"], pid=proc.pid)
+            base = self._base(run, plan)
+            ticket, ticks = stopped_ticket(plan)
+            why = self._ticket(run, ticket, base, ticks, carry=plan, adopted=proc)[1]
+            return why or self._loop(run, plan["rest"], base, set(plan["skipped"]))
+        self._drive(run, work)
+
     def _carry(self, run, plan):
         def work():
             record.event(run, "run carried on", ticket=plan["ticket"])
-            base = (checks.CheckOutput(failing=list(plan["baseline"])) if plan["baseline"] is not None
-                    else self._baseline(run))
+            base = self._base(run, plan)
             if plan["recheck"]:
                 why = self._recheck(run, plan, base)
                 if why:
@@ -246,7 +392,7 @@ class Runner:
         it failed its checks, the run stays stopped; stopped mid-work, its session carries on. Returns why
         the run stops, or None."""
         nn, info = plan["ticket"], plan["started"]
-        ticket = tickets.Ticket(nn, info["file"], info.get("title", ""), info.get("status", ""))
+        ticket, ticks = stopped_ticket(plan)
         record.event(run, "ticket rechecked", ticket=nn)
         began = time.monotonic()
         failed = self._checks(run, ticket, info["head"], set(info.get("dirty_before", [])), base)
@@ -266,13 +412,14 @@ class Runner:
             record.event(run, "ticket stopped", ticket=nn, why=STOP_WHY, seconds=seconds,
                          session_id=plan["session_id"])
             return STOP_WHY
-        ticks = {"review": info.get("review", True), "clicks": info.get("clicks", True)}
         return self._ticket(run, ticket, base, ticks, carry=dict(plan, seconds=seconds))[1]
 
-    def _ticket(self, run, ticket, base, ticks, carry=None):
+    def _ticket(self, run, ticket, base, ticks, carry=None, adopted=None):
         """Builds and checks one ticket under its Review and Clicks ticks; returns its state and, if the
         run must stop, why. `carry`: the plan of a ticket carried on, whose session resumes where it was
-        (a fresh one if it never had an id), checked against the tree from before its first session."""
+        (a fresh one if it never had an id), checked against the tree from before its first session.
+        `adopted`: the process of that ticket's session, left running by a program that died, watched
+        from where its stream started instead of starting one."""
         repo, nn = self.ws["repo"], ticket.number
         began = time.monotonic()
         if carry:
@@ -281,12 +428,16 @@ class Runner:
         else:
             sid, spent = None, 0
             old_head, dirty_before = checks.head(repo), checks.dirty(repo)
-        record.event(run, "ticket started", ticket=nn, title=ticket.title, file=ticket.file,
-                     status=ticket.status, head=old_head, dirty_before=sorted(dirty_before),
-                     review=ticks["review"], clicks=ticks["clicks"], carried_on=bool(carry),
-                     **({"session_id": sid} if sid else {}))
-        text = carry_prompt(self.ws, ticket, carry["why"]) if sid else prompt(self.ws, ticket, **ticks)
-        exit_code, s, too_long = self._session(run, ticket, text, resume=sid)
+        if adopted:  # the ticket's time counts from its start, before the program died
+            began -= max(0.0, time.time() - wall(info.get("t")))
+            exit_code, s, too_long = self._watch(run, nn, adopted, carry["session"], known_id=sid)
+        else:
+            record.event(run, "ticket started", ticket=nn, title=ticket.title, file=ticket.file,
+                         status=ticket.status, head=old_head, dirty_before=sorted(dirty_before),
+                         review=ticks["review"], clicks=ticks["clicks"], carried_on=bool(carry),
+                         **({"session_id": sid} if sid else {}))
+            text = carry_prompt(self.ws, ticket, carry["why"]) if sid else prompt(self.ws, ticket, **ticks)
+            exit_code, s, too_long = self._session(run, ticket, text, resume=sid)
         if s.reply or not carry:  # a stopped session's empty reply never hides the one before it
             record.write_text(run, f"{nn}-reply.md", s.reply or "")
         record.event(run, "session ended", ticket=nn, exit=exit_code, session_id=s.session_id,
@@ -342,48 +493,64 @@ class Runner:
     def _session(self, run, ticket, text, resume=None):
         """Runs the ticket's session on the prompt `text` (carrying on session `resume` if given); returns
         its exit code, its stream and whether it ran too long."""
-        nn = ticket.number
+        p, started = self._start(run, ticket.number, session_command(text, resume), text, resume)
+        return self._watch(run, ticket.number, p, started)
+
+    def _start(self, run, nn, command, text, resume=None):
+        """Starts a session detached from the program, its stream and stderr written by it straight to the
+        run record, so it outlives a program that dies; returns its process and its "session started"
+        event (its pid, its process's creation time, the byte its stream starts at)."""
         empty = record.path(run, "empty-stdin.txt")
         record.write_text(run, "empty-stdin.txt", "")
-        s = stream.Stream()
-        too_long = threading.Event()
-        out = record.retry(lambda: open(record.path(run, f"{nn}-session.jsonl"), "a", encoding="utf-8"))
-        err = record.retry(lambda: open(record.path(run, f"{nn}-session.err"), "a", encoding="utf-8"))
-        timer = None
+        out = record.retry(lambda: open(record.path(run, f"{nn}-session.jsonl"), "ab"))
+        err = record.retry(lambda: open(record.path(run, f"{nn}-session.err"), "ab"))
         try:
+            offset = out.tell() if out else None
             with open(empty, "rb") as stdin:
-                p = subprocess.Popen(session_command(text, resume), cwd=self.ws["repo"], env=session_env(),
-                                     stdin=stdin, stdout=subprocess.PIPE, stderr=err or subprocess.DEVNULL,
-                                     creationflags=checks.NO_WINDOW)
-            with self.lock:
-                self.proc, stop_now = p, self.stopping
-            record.event(run, "session started", ticket=nn, pid=p.pid, prompt=text,
-                         **({"resume": resume} if resume else {}))
-            if stop_now:  # Stop came while it was starting
-                kill_tree(p.pid)
-
-            def end_it():
-                too_long.set()
-                record.event(run, "ran too long", ticket=nn, seconds=TOO_LONG)
-                kill_tree(p.pid)
-            timer = threading.Timer(TOO_LONG, end_it)
-            timer.daemon = True
-            timer.start()
-            for raw in p.stdout:
-                line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
-                if out:
-                    out.write(line + "\n")
-                    out.flush()
-                had_id = s.session_id
-                stream.read_line(s, line)
-                if s.session_id and not had_id:  # where it was, should it be stopped before it ends
-                    record.event(run, "session id", ticket=nn, session_id=s.session_id)
-            return p.wait(), s, too_long.is_set()
+                p = subprocess.Popen(command, cwd=self.ws["repo"], env=session_env(), stdin=stdin,
+                                     stdout=out or subprocess.DEVNULL, stderr=err or subprocess.DEVNULL,
+                                     creationflags=detached_flags())
         finally:
-            with self.lock:
-                self.proc = None
-            if timer:
-                timer.cancel()
             for f in (out, err):
                 if f:
                     f.close()
+        started = {"ticket": nn, "pid": p.pid, "created": created(p.pid), "stream_from": offset,
+                   "prompt": text, **({"resume": resume} if resume else {})}
+        record.event(run, "session started", **started)
+        return p, dict(started, t=record.now())
+
+    def _watch(self, run, nn, p, started, known_id=None):
+        """Follows a session to its end through the stream it writes (`started`: its "session started"
+        event), ending it at Stop or after TOO_LONG from its start; returns its exit code, its stream and
+        whether it ran too long."""
+        s = stream.Stream()
+        too_long = threading.Event()
+        with self.lock:
+            self.proc, stop_now = p, self.stopping
+        if stop_now:  # Stop came while it was starting
+            kill_tree(p.pid)
+
+        def end_it():
+            too_long.set()
+            record.event(run, "ran too long", ticket=nn, seconds=TOO_LONG)
+            kill_tree(p.pid)
+        timer = threading.Timer(max(0.0, TOO_LONG - (time.time() - wall(started.get("t")))), end_it)
+        timer.daemon = True
+        timer.start()
+        offset = started.get("stream_from")
+        tail = stream.Tail(record.path(run, f"{nn}-session.jsonl"), offset) if offset is not None else None
+        try:
+            while True:
+                ended = p.poll() is not None
+                for line in (tail.lines(final=ended) if tail else []):
+                    had_id = s.session_id
+                    stream.read_line(s, line)
+                    if s.session_id and not had_id and s.session_id != known_id:  # where it was, should it be stopped
+                        record.event(run, "session id", ticket=nn, session_id=s.session_id)
+                if ended:
+                    return p.wait(), s, too_long.is_set()
+                time.sleep(TAIL_EVERY)
+        finally:
+            with self.lock:
+                self.proc = None
+            timer.cancel()
