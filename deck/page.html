@@ -50,8 +50,8 @@ td { padding: 10px 14px; border-bottom: 1px solid var(--border); vertical-align:
 tr:last-child td { border-bottom: 0; }
 td.num { font: 500 13px "JetBrains Mono", monospace; color: var(--muted); width: 56px; }
 .badge { display: inline-block; padding: 3px 8px; border-radius: 5px; font: 600 11px "JetBrains Mono", monospace; letter-spacing: .03em; background: var(--tile); color: var(--soft); }
-.b-READY { background: var(--tile); color: var(--soft); }
-.b-RUNNING, .b-CHECKS { background: var(--running-bg); color: var(--running); }
+.b-READY, .b-WAITING { background: var(--tile); color: var(--soft); }
+.b-RUNNING { background: var(--running-bg); color: var(--running); }
 .b-BUILT, .b-HELD { background: var(--good-bg); color: var(--good); }
 .b-FAILED, .b-STOPPED { background: var(--bad-bg); color: var(--bad); }
 .why { display: block; margin-top: 4px; color: var(--bad); font-size: 12px; }
@@ -102,7 +102,7 @@ const clock = t => new Date(t).toLocaleTimeString([], {hour: "2-digit", minute: 
 function render() {
   if (!S) return;
   $("ws").textContent = S.workspace;
-  const ready = S.tickets.filter(t => !t.in_run);
+  const ready = S.tickets.filter(t => t.ready);
   const inRun = S.tickets.filter(t => t.in_run);
   if (ticked && !ready.some(t => t.number === ticked)) ticked = null;
   const b = $("banner");
@@ -111,7 +111,7 @@ function render() {
     b.className = "panel banner";
     b.innerHTML = `<div class="grow"><div class="big">${built} of ${inRun.length} built</div>
       <div class="segs">${inRun.map(t => `<span class="seg b-${t.badge}"></span>`).join("")}</div>
-      <div class="sub">Started ${clock(S.run.started)} · <span class="mono">${dur(since(S.run.started))}</span> so far</div></div>`;
+      ${S.run.started ? `<div class="sub">Started ${clock(S.run.started)} · <span class="mono">${dur(since(S.run.started))}</span> so far</div>` : ""}</div>`;
   } else {
     const n = ticked ? 1 : 0;
     b.className = "panel banner";
@@ -124,13 +124,13 @@ function render() {
   $("rows").innerHTML = S.tickets.map(t => {
     let time = "";
     if (t.seconds != null) time = dur(t.seconds);
-    else if (t.badge === "RUNNING" || t.badge === "CHECKS") time = dur(since(t.started));
+    else if (t.badge === "RUNNING") time = dur(since(t.started));
     else if (!t.in_run) {
       const by = t.blocked_by && t.blocked_by.length ? t.blocked_by.join(", ") : "";
       time = inRun.length ? (by ? "after " + by : "") : (by || "none");
     }
     const why = t.badge === "FAILED" ? `<span class="why">${esc(t.failed.join(", "))}</span>` : "";
-    const tick = t.in_run ? "" : `<label class="tick" title="Build ${t.number}"><input type="checkbox" data-n="${t.number}" ${ticked === t.number ? "checked" : ""} ${S.running ? "disabled" : ""} aria-label="Build ${t.number}"></label>`;
+    const tick = !t.ready ? "" : `<label class="tick" title="Build ${t.number}"><input type="checkbox" data-n="${t.number}" ${ticked === t.number ? "checked" : ""} ${S.running ? "disabled" : ""} aria-label="Build ${t.number}"></label>`;
     return `<tr data-ticket="${t.number}"><td class="num">${t.number}</td><td>${esc(t.title)}</td>
       <td><span class="badge b-${t.badge}" data-state>${t.badge}</span>${why}</td><td>${tick}</td><td class="mono">${esc(time)}</td></tr>`;
   }).join("") || `<tr><td colspan="5" class="empty">No ready tickets</td></tr>`;
@@ -139,12 +139,12 @@ function render() {
 }
 
 function renderSide(inRun) {
-  const cur = inRun.find(t => t.badge === "RUNNING" || t.badge === "CHECKS");
+  const cur = inRun.find(t => t.badge === "RUNNING");
   if (S.running && cur) {
     $("side").innerHTML = `<div class="panel side"><h2>Now building</h2><div class="body">
       <div class="big"><span class="mono">${cur.number}</span> ${esc(cur.title)}</div>
       <div class="tiles"><div class="tile"><div class="k">So far</div><div class="v mono">${dur(since(cur.started))}</div></div>
-      <div class="tile"><div class="k">Stage</div><div class="v">${cur.badge === "CHECKS" ? "Checks" : "Session"}</div></div></div>
+      <div class="tile"><div class="k">Started</div><div class="v mono">${clock(cur.started)}</div></div></div>
       ${checkList(cur)}</div></div>`;
     return;
   }

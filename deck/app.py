@@ -21,17 +21,19 @@ def state(ws, runner):
         for nn in run["order"]:
             t = run["tickets"][nn]
             badge = t["state"]
-            if badge in ("WAITING", "RUNNING", "CHECKS") and run["stopped"]:
+            if badge in ("WAITING", "RUNNING") and run["stopped"]:
                 badge = "STOPPED"
             reply = record.read_text(run_id, t["reply_file"]) if t.get("reply_file") else None
             rows[nn] = {"number": nn, "title": t.get("title") or all_tickets.get(nn, tickets.Ticket(nn, "")).title,
                         "badge": badge, "started": t.get("started"), "seconds": t.get("seconds"),
                         "failed": t.get("failed", []), "checks": t.get("checks", []), "reply": reply,
-                        "in_run": True}
+                        "in_run": True, "ready": False}
     for t in all_tickets.values():
-        if t.ready and t.number not in rows:
+        if t.number in rows:  # in the last run: keeps its badge, and can be ticked again while still ready
+            rows[t.number]["ready"] = t.ready
+        elif t.ready:
             rows[t.number] = {"number": t.number, "title": t.title, "badge": "READY",
-                              "blocked_by": t.blocked_by, "in_run": False}
+                              "blocked_by": t.blocked_by, "in_run": False, "ready": True}
     return {
         "workspace": ws["name"],
         "running": runner.busy,

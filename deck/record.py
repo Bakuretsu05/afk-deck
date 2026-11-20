@@ -99,7 +99,7 @@ def fold(events):
             run["tickets"].setdefault(nn, {}).update(
                 state="RUNNING", title=e.get("title"), file=e.get("file"), started=e["t"], checks=[])
         elif kind == "session ended":
-            run["tickets"][nn].update(state="CHECKS", reply_file=e.get("reply_file"), exit=e.get("exit"))
+            run["tickets"][nn].update(reply_file=e.get("reply_file"), exit=e.get("exit"))
         elif kind == "check":
             run["tickets"][nn].setdefault("checks", []).append(
                 {"name": e["check"], "passed": e["passed"], "detail": e.get("detail", "")})

@@ -3,7 +3,7 @@
 # 01: Start on the page builds one ticket in a fresh session, checks it, and shows it
 
 **Category:** enhancement
-**Status:** ready-for-agent
+**Status:** built (2026-11-20)
 **Blocked by:** none, can start immediately
 **Design:** `design.md`: The program (Settings, A ticket's session, The checks, The records: run
 record), The page (Ready to start, Running, the badges), The look.
@@ -40,16 +40,43 @@ checks, the run record and the page. Every later ticket hangs off this one.
 
 ## Acceptance criteria
 
-- [ ] `make-python.ps1` then `afk-deck.bat` opens the page; a second `afk-deck.bat` opens it again
+- [x] `make-python.ps1` then `afk-deck.bat` opens the page; a second `afk-deck.bat` opens it again
       without a second program.
-- [ ] On the sample workspace, Start builds its ticket in a real `claude -p` session: the page goes
+- [x] On the sample workspace, Start builds its ticket in a real `claude -p` session: the page goes
       READY, RUNNING, BUILT, and shows the time and the reply.
-- [ ] A sample ticket made to fail a check (for one, no commit) ends FAILED naming that check.
-- [ ] `runs\` holds the run's `events.jsonl`, stream, stderr, reply and check output; git ignores
+- [x] A sample ticket made to fail a check (for one, no commit) ends FAILED naming that check.
+- [x] `runs\` holds the run's `events.jsonl`, stream, stderr, reply and check output; git ignores
       `runs\`.
-- [ ] `unittest` tests on made-up samples cover reading a ticket file (number, title, Status,
+- [x] `unittest` tests on made-up samples cover reading a ticket file (number, title, Status,
       Blocked by), the final reply from a stream, and the check output (failing rows, summary).
-- [ ] Clicked in Chrome: READY before, RUNNING after Start, BUILT at the end (each asserted state
+- [x] Clicked in Chrome: READY before, RUNNING after Start, BUILT at the end (each asserted state
       differs from the one before).
 
 ## Comments
+
+### Built (2026-11-20)
+
+- **What was built:** `deck\` (the program: ticket reader, stream reader, the five checks, run record,
+  runner, Flask page), `deck-settings.json`, `session-settings.json` (a copy of the old
+  `afk-settings.json`), `make-python.ps1`, `afk-deck.bat`, `make-sample.py` (the sample workspace in
+  `out\sample-workspace` with `out\sample-settings.json`), 18 `unittest` tests in `tests\`.
+- **Real runs on the sample:** 01 BUILT in 27 s, then again in 31 s after the review fixes, all five
+  checks passed. 02 (made to fail) FAILED in 20 s naming New commit, Status changed, Nothing
+  uncommitted. No app-control denial with the cleared environment and empty stdin.
+- **Clicked in Chrome** (this PC's `bee0db11`): 01 READY, ticked (Start went from "Start 0 tickets",
+  off, to "Start 1 ticket"), Start, RUNNING with "0 of 1 built", then BUILT, 31s and the reply.
+- **Decided without Marvin:**
+  1. One ticket per Start: the Build ticks act as one choice (ticking one unticks the other).
+  2. A ticket still `ready-for-agent` after a failed run keeps its FAILED badge and gets its Build
+     tick back, so it can be started again.
+  3. The workspace's check fails when its summary line is missing: a check that crashed prints no
+     failing rows either (`decisions\0018`).
+  4. Ahead of their tickets, because each is a few lines: the page follows Windows' light or dark
+     (ticket 15 still checks it); a run the program is not working on and that never finished shows
+     STOPPED, "the program stopped" (ticket 10 adopts it properly).
+  5. Not drawn yet: the Ready banner's four ticks (nothing uncommitted, blockers built, Chrome
+     connected, baseline taken); blockers are read but not enforced (ticket 02).
+- **Seen in the run:** the session's reply says its Bash tool was denied (`session-settings.json`
+  allows PowerShell, not Bash, as the old settings did) and it used PowerShell instead.
+- **What to click:** `python\python.exe -B make-sample.py`, then `afk-deck.bat out\sample-settings.json`,
+  tick 01, Start; watch READY, RUNNING, BUILT. Then tick 02, Start: FAILED with three checks named.

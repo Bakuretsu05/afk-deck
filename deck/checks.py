@@ -39,18 +39,29 @@ def new_failures(baseline, after):
 
 
 def git(repo, *args):
-    p = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True,
-                       stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
-    return p.returncode, p.stdout.strip()
+    """Runs git in `repo`; returns its exit code and raw output (unstripped: porcelain lines start with a space)."""
+    p = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, encoding="utf-8",
+                       errors="replace", stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+    return p.returncode, p.stdout or ""
 
 
 def head(repo):
-    return git(repo, "rev-parse", "HEAD")[1]
+    return git(repo, "rev-parse", "HEAD")[1].strip()
+
+
+def porcelain_lines(text):
+    return {line for line in text.splitlines() if line.strip()}
 
 
 def dirty(repo):
     """The lines of `git status --porcelain`, as a set."""
-    return set(git(repo, "status", "--porcelain", "--untracked-files=all")[1].splitlines())
+    return porcelain_lines(git(repo, "status", "--porcelain", "--untracked-files=all")[1])
+
+
+def left_uncommitted(before, after):
+    """What a session left uncommitted: every change after it, except files untracked before the run."""
+    untracked_before = {line for line in before if line.startswith("?? ")}
+    return sorted(after - untracked_before)
 
 
 def run_check(ws):

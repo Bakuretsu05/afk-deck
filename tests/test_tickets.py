@@ -1,4 +1,5 @@
 import os
+import shutil
 import tempfile
 import unittest
 
@@ -20,7 +21,10 @@ SAMPLE = """> preamble
 
 class ReadTicket(unittest.TestCase):
     def setUp(self):
-        self.dir = tempfile.mkdtemp()
+        out = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "out")
+        os.makedirs(out, exist_ok=True)
+        self.dir = tempfile.mkdtemp(dir=out)
+        self.addCleanup(shutil.rmtree, self.dir, True)
 
     def write(self, name, text):
         path = os.path.join(self.dir, name)

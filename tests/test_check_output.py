@@ -32,5 +32,18 @@ class ReadCheckOutput(unittest.TestCase):
         self.assertEqual(checks.new_failures(["4", "12"], ["4"]), [])
 
 
+class LeftUncommitted(unittest.TestCase):
+    def test_only_files_untracked_before_the_run_are_ignored(self):
+        before = {"?? scratch.txt", " M already-changed.py"}
+        after = {"?? scratch.txt", " M already-changed.py", "?? new.txt"}
+        self.assertEqual(checks.left_uncommitted(before, after), [" M already-changed.py", "?? new.txt"])
+
+    def test_clean_after_the_run(self):
+        self.assertEqual(checks.left_uncommitted({"?? scratch.txt"}, {"?? scratch.txt"}), [])
+
+    def test_porcelain_keeps_the_leading_space_of_the_first_line(self):
+        self.assertEqual(checks.porcelain_lines(" M a.py\n?? b.txt\n"), {" M a.py", "?? b.txt"})
+
+
 if __name__ == "__main__":
     unittest.main()

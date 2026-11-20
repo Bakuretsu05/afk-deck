@@ -8,7 +8,7 @@ import time
 
 from deck import checks, record, stream, tickets
 
-# Markers that make SHL's app control deny a `claude` started from inside another (exit 400, a popup).
+# Markers that make this PC's app control deny a `claude` started from inside another (exit 400, a popup).
 CLEARED = ("AI_AGENT", "__PM_AI_MONITORED", "CLAUDECODE", "CLAUDE_PID")
 CLEARED_PREFIX = "CLAUDE_CODE_"
 SESSION_SETTINGS = os.path.join(record.ROOT, "session-settings.json")
@@ -19,8 +19,8 @@ def session_env():
             if k.upper() not in CLEARED and not k.upper().startswith(CLEARED_PREFIX)}
 
 
-def claude_exe(ws):
-    return ws.get("claude") or os.path.join(os.environ["USERPROFILE"], ".local", "bin", "claude.exe")
+def claude_exe():
+    return os.path.join(os.environ["USERPROFILE"], ".local", "bin", "claude.exe")
 
 
 def prompt(ws, ticket):
@@ -99,13 +99,15 @@ class Runner:
         check(checks.COMMIT, on_top, f"{old_head[:7]} to {new_head[:7]}")
         after = tickets.read_ticket(os.path.join(repo, self.ws["tickets"], ticket.file))
         check(checks.STATUS, after.status != ticket.status, after.status)
-        left = sorted(checks.dirty(repo) - dirty_before)
+        left = checks.left_uncommitted(dirty_before, checks.dirty(repo))
         check(checks.UNCOMMITTED, not left, "; ".join(left))
         text = checks.run_check(self.ws)
         record.write_text(run, f"{nn}-check.txt", text)
         out = checks.read(self.ws, text)
         new = checks.new_failures(base.failing, out.failing)
-        check(checks.CHECK, not new, (f"new failing: {', '.join(new)}; " if new else "") + (out.summary or "no summary line"))
+        # No summary line means the check itself broke (a traceback has no failing rows either).
+        check(checks.CHECK, not new and out.summary is not None,
+              (f"new failing: {', '.join(new)}; " if new else "") + (out.summary or "no summary line"))
 
         failed = [name for name, passed in results if not passed]
         state = "FAILED" if failed else ("HELD" if after.status.startswith("held") else "BUILT")
@@ -116,16 +118,17 @@ class Runner:
         nn = ticket.number
         empty = record.path(run, "empty-stdin.txt")
         record.write_text(run, "empty-stdin.txt", "")
-        cmd = [claude_exe(self.ws), "-p", prompt(self.ws, ticket), "--permission-mode", "dontAsk",
+        cmd = [claude_exe(), "-p", prompt(self.ws, ticket), "--permission-mode", "dontAsk",
                "--settings", SESSION_SETTINGS, "--chrome", "--output-format", "stream-json", "--verbose"]
         s = stream.Stream()
         out = record.retry(lambda: open(record.path(run, f"{nn}-session.jsonl"), "a", encoding="utf-8"))
         err = record.retry(lambda: open(record.path(run, f"{nn}-session.err"), "w", encoding="utf-8"))
-        with open(empty, "rb") as stdin:
-            p = subprocess.Popen(cmd, cwd=self.ws["repo"], env=session_env(), stdin=stdin,
-                                 stdout=subprocess.PIPE, stderr=err, creationflags=checks.NO_WINDOW)
-        record.event(run, "session started", ticket=nn, pid=p.pid)
         try:
+            with open(empty, "rb") as stdin:
+                p = subprocess.Popen(cmd, cwd=self.ws["repo"], env=session_env(), stdin=stdin,
+                                     stdout=subprocess.PIPE, stderr=err or subprocess.DEVNULL,
+                                     creationflags=checks.NO_WINDOW)
+            record.event(run, "session started", ticket=nn, pid=p.pid)
             for raw in p.stdout:
                 line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
                 if out:
