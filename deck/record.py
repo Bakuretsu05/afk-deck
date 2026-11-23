@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 
-from deck.stream import STAGES
+from deck.stream import FIX_STAGES, STAGES
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RUNS = os.path.join(ROOT, "runs")
@@ -112,9 +112,45 @@ WAITS = {"limit": "limit", "login refused": "login", "no connection": "offline"}
 WAITS_OVER = {"limit over": "limit", "login over": "login", "no connection over": "offline"}
 
 
+def mend(run):
+    """Closes a last line a crash cut short (no newline at its end), so the next event starts on a line
+    of its own. A cut line that does not parse is skipped by every reader and recorded in a "torn line
+    skipped" event; returns its text, or None."""
+    p = path(run, EVENTS)
+    try:
+        with open(p, "rb") as f:
+            data = f.read()
+    except OSError:
+        return None
+    if not data or data.endswith(b"\n"):
+        return None
+
+    def close():
+        with open(p, "ab") as f:
+            f.write(b"\n")
+    retry(close)
+    torn = data[data.rfind(b"\n") + 1:]
+    try:
+        json.loads(torn)
+        return None  # cut just before its newline: a whole event
+    except ValueError:
+        pass
+    text = torn.decode("utf-8", errors="replace")
+    event(run, "torn line skipped", text=text[:200], bytes=len(torn))
+    return text
+
+
+def last_time(events):
+    """The time of the last event the run wrote (not one a restart wrote while mending), or None."""
+    return next((e["t"] for e in reversed(events) if e.get("t") and e.get("event") != "torn line skipped"), None)
+
+
 def fold(events):
-    """The run's state from its events: when it started, whether it finished, each ticket's state."""
-    run = {"started": None, "finished": None, "stopped": None, "tickets": {}, "order": [], "notices": []}
+    """The run's state from its events: when it started, whether it finished, each ticket's state.
+
+    A ticket's `tries` are its sessions that ended in a stop or a finish and its re-checks, each with
+    its time, state and what failed."""
+    run = {"started": None, "finished": None, "stopped": None, "stopping": None, "tickets": {}, "order": [], "notices": []}
     for e in events:
         kind, nn = e.get("event"), e.get("ticket")
         if kind == "run started":
@@ -126,10 +162,44 @@ def fold(events):
         elif kind == "ticket started":
             t = run["tickets"].setdefault(nn, {"review": True, "clicks": True})
             t.update(state="RUNNING", title=e.get("title"), file=e.get("file"), started=e["t"], checks=[],
-                     stages=[], sessions=0)
-            for k in ("review", "clicks"):  # the ticks it was started with, locked from here
+                     rechecking=False)
+            if not e.get("carried_on"):  # a ticket carried on keeps its stages and sessions
+                t.update(stages=[], sessions=0)
+            t.setdefault("tries", [])
+            for k in ("review", "clicks", "session_id"):  # the ticks it was started with, locked from here
                 if k in e:
                     t[k] = e[k]
+        elif kind == "session id":
+            run["tickets"][nn]["session_id"] = e.get("session_id")
+        elif kind == "stop asked":
+            run["stopping"] = e["t"]
+        elif kind == "ticket stopped":
+            t = run["tickets"][nn]
+            t.update(state="STOPPED", failed=[e.get("why", "")], seconds=e.get("seconds"), finished=e["t"])
+            if e.get("session_id"):
+                t["session_id"] = e["session_id"]
+            t.setdefault("tries", []).append(_try(t, e, "STOPPED", [e.get("why", "")]))
+        elif kind == "fix started":
+            t = run["tickets"][nn]
+            if not (e.get("carried_on") and t.get("fix")):  # a fix carried on keeps what it was started for
+                t["first"] = {"checks": t.get("checks", []), "reply_file": t.get("reply_file")}
+                t["fix"] = {"t": e["t"], "failed": e.get("failed", []), "details": e.get("details", {}),
+                            "stages": [{"stage": FIX_STAGES[0], "t": e["t"]}]}
+                t.pop("session_id", None)
+                t.pop("reply_file", None)
+            t.update(state="FIXING", checks=[], rechecking=False)
+        elif kind == "fix stage" and run["tickets"].get(nn, {}).get("fix") and e.get("stage") in FIX_STAGES:
+            stages = run["tickets"][nn]["fix"]["stages"]
+            if FIX_STAGES.index(e["stage"]) > FIX_STAGES.index(stages[-1]["stage"]):  # never back
+                stages.append({"stage": e["stage"], "t": e["t"]})
+        elif kind == "ticket rechecked":
+            run["tickets"][nn].update(state="RUNNING", checks=[], rechecking=True)
+        elif kind == "recheck finished":
+            failed = e.get("failed", [])
+            run["tickets"][nn].setdefault("tries", []).append(
+                {"t": e["t"], "kind": "Re-check", "state": "failed" if failed else "passed", "failed": failed})
+        elif kind in ("run carried on", "run adopted"):
+            run["stopped"] = run["stopping"] = None
         elif kind in ("tick", "build tick"):  # "build tick": runs recorded before the Review and Clicks ticks
             t, which = run["tickets"].get(nn), e.get("tick", "build")
             if t and t["state"] in ("WAITING", "LEFT OUT"):
@@ -149,7 +219,10 @@ def fold(events):
             if not stages or STAGES.index(e["stage"]) > STAGES.index(stages[-1]["stage"]):  # never back
                 stages.append({"stage": e["stage"], "t": e["t"]})
         elif kind == "session ended":
-            run["tickets"][nn].update(reply_file=e.get("reply_file"), exit=e.get("exit"))
+            t = run["tickets"][nn]
+            t.update(reply_file=e.get("reply_file"), exit=e.get("exit"))
+            if e.get("session_id"):
+                t["session_id"] = e["session_id"]
         elif kind in WAITS:  # waiting for the reset, a new login or the network, its session kept
             run["tickets"][nn].update(state="LIMIT", limit={
                 "what": WAITS[kind], "account": e.get("account"), "resets": e.get("resets"),
@@ -157,17 +230,76 @@ def fold(events):
         elif kind in WAITS_OVER:  # the time the wait cost
             run["tickets"][nn].setdefault("waits", []).append({"what": WAITS_OVER[kind], "seconds": e.get("seconds")})
         elif kind == "session carried on":
-            run["tickets"][nn].update(state="RUNNING", limit=None, carry_ons=e.get("carry_on"))
+            t = run["tickets"][nn]  # a fix session carried on is still FIXING
+            t.update(state="FIXING" if e.get("fix") or t.get("fix") else "RUNNING", limit=None,
+                     carry_ons=e.get("carry_on"))
         elif kind == "check":
             run["tickets"][nn].setdefault("checks", []).append(
                 {"name": e["check"], "passed": e["passed"], "detail": e.get("detail", "")})
         elif kind == "ticket finished":
-            run["tickets"][nn].update(state=e["state"], failed=e.get("failed", []),
-                                      seconds=e.get("seconds"), finished=e["t"])
+            t = run["tickets"][nn]
+            t.update(state=e["state"], failed=e.get("failed", []), seconds=e.get("seconds"), finished=e["t"])
+            if not t.get("rechecking"):  # a re-check's result is already its try
+                t.setdefault("tries", []).append(_try(t, e, e["state"], e.get("failed", [])))
+            t["rechecking"] = False
         elif kind == "run stopped":
             run["stopped"] = {"t": e["t"], "why": e.get("why", "")}
+            run["stopping"] = None
         elif kind == "run finished":
             run["finished"] = e["t"]
         elif kind == "notice":
             run["notices"].append({"t": e["t"], "what": e.get("what"), "ok": bool(e.get("ok"))})
     return run
+
+
+def _try(t, e, state, failed):
+    """One try of a ticket: its ticket session or its fix session, as it ended, with its reply's file."""
+    return {"t": e["t"], "kind": "Fix session" if t.get("fix") else "Ticket session", "state": state,
+            "failed": failed, "reply_file": t.get("reply_file")}
+
+
+# A run stops at one ticket: the one running or fixing (the program died), stopped, or failed.
+STOPPED_AT = ("RUNNING", "FIXING", "STOPPED", "FAILED")
+
+
+def carry_plan(events):
+    """What Carry on does with a run that did not finish, read from its events; None if it finished.
+
+    `ticket` is where it stopped (None: between tickets); `recheck` whether that ticket's session started
+    (then `started` is its last "ticket started" event: the head, Status and uncommitted files before
+    it, its ticks); `rest` the tickets still to come, in order, `left_out` those of them ticked off."""
+    run = fold(events)
+    if run["finished"] or not run["started"]:
+        return None
+    starts, baseline, session = {}, None, None
+    for e in events:
+        if e.get("event") == "ticket started":
+            starts[e.get("ticket")] = e
+        elif e.get("event") == "session started":
+            session = e
+        elif e.get("event") == "session ended":
+            session = None
+        elif e.get("event") == "baseline":
+            baseline = e.get("failing", [])
+    ts, order = run["tickets"], run["order"]
+    at = next((n for n in order if ts[n]["state"] in STOPPED_AT), None)
+    after = order[order.index(at) + 1:] if at else order
+    rest = [n for n in after if ts[n]["state"] in ("WAITING", "LEFT OUT")]
+    t = ts.get(at, {})
+    if at and at not in starts:  # blocked before its session: judged again at its turn
+        rest.insert(0, at)
+    why = (t.get("failed") or [""])[0] if t.get("state") == "STOPPED" else ""
+    return {
+        "ticket": at, "state": t.get("state"), "recheck": at in starts, "started": starts.get(at),
+        "session_id": t.get("session_id"), "seconds": t.get("seconds") or 0, "failed": t.get("failed", []),
+        # The "session started" event of a session with no end recorded: a program that died may have
+        # left it running (its pid, its process's creation time, where its stream starts).
+        "session": session,
+        # Its fix session, once one started: what it was started for ({"failed", "details"}), else None.
+        "fix": {k: t["fix"][k] for k in ("failed", "details")} if t.get("fix") else None,
+        "why": why or ("the program stopped" if t.get("state") in ("RUNNING", "FIXING")
+                       else (run["stopped"] or {}).get("why", "")),
+        "rest": rest, "left_out": [n for n in rest if ts[n]["state"] == "LEFT OUT"],
+        "ticks": {n: {"review": ts[n].get("review", True), "clicks": ts[n].get("clicks", True)} for n in rest},
+        "skipped": [n for n in order if ts[n]["state"] == "SKIPPED"], "baseline": baseline,
+    }

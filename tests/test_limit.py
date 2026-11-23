@@ -181,6 +181,19 @@ class CarryOn(unittest.TestCase):
         self.assertEqual(len(self.calls), 31)  # the first session and 30 carry-ons
         self.assertEqual(stopped, ("Interrupted too often", "07 was interrupted too often (30 carry-ons)"))
 
+    def test_stop_during_a_limit_wait_ends_the_wait_and_carries_nothing_on(self):
+        self.sessions(["limit", "done"])
+        with mock.patch.object(runner, "LOGIN_CHECK_SECONDS", 0.01):
+            t = threading.Timer(0.1, lambda: setattr(self.r, "stopping", True))
+            t.start()
+            began = time.monotonic()
+            _, s, _, stopped = self.r._sessions("run-x", self.ticket(), "p")
+        self.assertLess(time.monotonic() - began, 5)  # not the hour to the reset
+        self.assertIsNone(stopped)  # the ticket's own Stop handling records it STOPPED
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(dict(self.events)["limit over"]["why"], runner.STOP_WHY)
+        self.assertNotIn("session carried on", [k for k, _ in self.events])
+
     def test_ran_too_long_counts_the_tickets_sessions_together(self):
         budgets, outcomes = [], ["limit", "done"]
 

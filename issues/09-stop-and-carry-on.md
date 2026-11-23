@@ -3,7 +3,7 @@
 # 09: Stop ends a session cleanly, and Carry on re-checks it, then resumes it
 
 **Category:** enhancement
-**Status:** ready-for-agent
+**Status:** built (unattended run, 2026-11-20)
 **Blocked by:** 02
 **Design:** `design.md`: Stop and Carry on, The seven states (Stopped); `decisions\0015`.
 **Target:** the canvas's `Stopped` artboard.
@@ -19,10 +19,74 @@
 
 ## Acceptance criteria
 
-- [ ] On a sample run, Stop mid-ticket ends `claude` and its children (none left in Task Manager),
+- [x] On a sample run, Stop mid-ticket ends `claude` and its children (none left in Task Manager),
       the work stays in the tree, and Carry on resumes the same session id.
-- [ ] A ticket whose session committed just before Stop is not built again: Carry on finds its
+- [x] A ticket whose session committed just before Stop is not built again: Carry on finds its
       checks pass.
-- [ ] Clicked in Chrome: Stop, then the Stopped banner, then Carry on.
+- [x] Clicked in Chrome: Stop, then the Stopped banner, then Carry on.
 
 ## Comments
+
+### Built (unattended run, 2026-11-20)
+
+- **What was built:**
+  - **Stop:** the run bar's **Stop** (`POST /api/stop`) ends the session's process tree with
+    `taskkill /T /F`. The work stays in the tree, and nothing after it starts. Before the stop, the
+    record keeps the session id (a `session id` event as soon as the stream gives it), the head,
+    the Status and the uncommitted files from before the ticket's first session. The ticket shows
+    STOPPED "Stop clicked".
+  - **The Stopped banner:** "Stopped: <why>", N of M built, what is left ("Left 01 → 03"), the stop
+    time, and **Carry on from NN**.
+  - **The side panel:** **What failed** lists each try (ticket session, re-check) with its time,
+    its state and what failed, then the checks and the latest reply. **Carry on will** lists the
+    steps in order.
+  - **Carry on** (`POST /api/carry-on`) continues the same run and its record. It first re-checks
+    the stopped ticket. If the checks pass, the ticket counts as built and the run goes on. If the
+    ticket was stopped mid-work, its session carries on with `--resume <id>` and the design's
+    carrying-on prompt. If it had FAILED, it stays stopped.
+  - A blocked ticket is judged again at its turn.
+  - Code: `deck\runner.py` (`stop`, `carry_on`, `_recheck`, `_checks`), `deck\record.py`
+    (`carry_plan`, new events in `fold`), `deck\app.py`, `deck\page.html`.
+  - 21 new tests in `tests\test_stop_carry_on.py`, 59 in all, all pass.
+- **Real runs on the sample, clicked in Chrome** (this PC's `bee0db11`, lane port 8768):
+  1. 01 and 03 ticked, Start clicked. Stop was clicked 12 s into 01. Before the click its tree was
+     `claude.exe` and `conhost.exe`; 3 s after it, none of those processes were left.
+     `hello.txt` and the edited ticket stayed uncommitted in the tree. The banner read "Stopped:
+     Stop clicked", "0 of 2 built", "Left 01 → 03", "stopped 11:04 AM", with **Carry on from 01**.
+     Carry on was clicked: the re-check failed (New commit, Nothing uncommitted), so the session
+     carried on. Its stream gave the same session id, `fa852b07`. 01 BUILT, then 03 BUILT, "2 of 2
+     built", Finished.
+  2. 99 and 100, with Stop sent (through the endpoint, to catch the moment) as soon as 99's commit
+     landed. The session was killed before its reply (exit 1). On Carry on, the re-check passed,
+     99 counted as BUILT with one session only, then 100 BUILT.
+  3. After the review fixes, the deck was restarted and run 1 was repeated on 03 through the
+     endpoints: no process left, the same session id resumed, BUILT.
+- **Decided without Marvin (unattended run):**
+  1. A re-check is four of the five checks: "ended cleanly" is left out, because Stop is what
+     ended the session. A FAILED ticket whose session did not end cleanly keeps that failure
+     (`decisions\0030`, renumbered from 0022 at the merge).
+  2. A Stop that comes while the checks run (the session has already ended) lets them finish. The
+     run stops before the next ticket. A Stop after the last ticket lets the run finish. A Stop
+     during the baseline check takes effect when that check ends.
+  3. The 8 hours of "ran too long" count from each session's start, so a carried-on session gets
+     its own 8 hours. The ticket's Time adds up its sessions.
+  4. Carry on works for every unfinished run: Stop, ran too long, a failed check, a blocker, and a
+     program that died (ticket 10's case). It is refused while the last session's process still
+     runs, so two sessions never work one tree; ticket 10 adopts that session instead.
+  5. The Ready banner and **Start** stay under the Stopped banner, so a stopped run is never a dead
+     end. Starting a new run leaves the stopped one behind. The design names one button per state;
+     ticket 14's New run may settle this.
+  6. "Who was told" is not shown: Windows notices come in ticket 06. Only the latest non-empty
+     reply is shown, not one per try.
+- **Proved only on made-up samples:** none of this needs a limit, a login or an account switch.
+  Resuming after a crash (ticket 10) was proved only on a made-up record (`carry_plan` with no stop
+  event).
+- **Review** (`/code-review`, two axes). Fixed: Stop now kills only a process still running, never
+  a stale process number. A Stop after the last ticket now finishes the run. Carry on is refused
+  while a session still runs. A FAILED re-check keeps "ended cleanly". An empty reply no longer
+  hides the earlier one. The re-check flag is cleared. Left as is: the carry plan is a plain dict,
+  and the page's Stop and Carry on show nothing on a refusal (the next poll shows the real state).
+- **What to click:** `powershell -File ..\..\afk-deck\make-lane.ps1 b`, then `afk-deck.bat
+  out\sample-settings.json` (port 8768). Tick 01 and 03, click Start, and click **Stop** about 10 s
+  in. Read the banner, then click **Carry on from 01**: it should reach 01 BUILT, then 03, then
+  "2 of 2 built".

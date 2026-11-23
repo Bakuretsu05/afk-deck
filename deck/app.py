@@ -1,5 +1,6 @@
 """The page on 127.0.0.1:8766 and the calls it makes: the state (with the running ticket's stages and
-latest tool line), Start, a waiting ticket's ticks, and a ticket's whole reply (Open in full)."""
+latest tool line), Start, Stop, Carry on, a waiting ticket's ticks, and a ticket's whole reply (Open in
+full)."""
 import html
 import os
 
@@ -33,18 +34,34 @@ def state(ws, runner):
     folder = os.path.join(ws["repo"], ws["tickets"])
     all_tickets = {t.number: t for t in tickets.list_tickets(folder)}
     run_id = runner.run or record.latest_run()
-    run = record.fold(record.read_events(run_id)) if run_id else None
+    events = record.read_events(run_id) if run_id else []
+    run = record.fold(events) if run_id else None
     rows = {}
+    carry = None
+
+    def text(name):  # a file of the run's record, or None
+        return record.read_text(run_id, name) if name else None
+    if run and not run["finished"] and not runner.busy:
+        plan = record.carry_plan(events)
+        if plan:  # what Carry on will do, and what is left
+            carry = {k: plan[k] for k in ("ticket", "state", "recheck", "session_id", "why")}
+            carry["fix_started"] = plan["fix"] is not None  # its one fix session has started
+            carry["next"] = plan["ticket"] or next((n for n in plan["rest"] if n not in plan["left_out"]), None)
+            carry["left"] = ([plan["ticket"]] if plan["recheck"] else []) + [
+                n for n in plan["rest"] if n not in plan["left_out"]]
     if run:
-        if not run["finished"] and not run["stopped"] and runner.run != run_id:
-            run["stopped"] = {"t": None, "why": "the program stopped"}
+        if not run["finished"] and not run["stopped"] and runner.run != run_id:  # a crash or a restart
+            run["stopped"] = {"t": record.last_time(events), "why": "the program stopped", "program": True}
         for nn in run["order"]:
             t = run["tickets"][nn]
             badge = t["state"]
-            if badge in ("RUNNING", "LIMIT") and run["stopped"]:
+            if badge in ("RUNNING", "LIMIT", "FIXING") and run["stopped"]:
                 badge = "STOPPED"
             known = all_tickets.get(nn, tickets.Ticket(nn, ""))
-            reply = record.read_text(run_id, t["reply_file"]) if t.get("reply_file") else None
+            reply = text(t.get("reply_file"))
+            tries = [dict(x, reply=text(x.get("reply_file"))) for x in t.get("tries", [])]
+            fix = t.get("fix") and dict(t["fix"], first_checks=t["first"]["checks"],
+                                        first_reply=text(t["first"]["reply_file"]))
             live = runner.live if runner.run == run_id else None
             rows[nn] = {"number": nn, "title": t.get("title") or known.title, "blocked_by": known.blocked_by,
                         "badge": badge, "review": t.get("review", True), "clicks": t.get("clicks", True),
@@ -56,6 +73,7 @@ def state(ws, runner):
                         "finished": t.get("finished"),
                         "tool": live["tool"] if live and live["ticket"] == nn else None,
                         "limit": t.get("limit") if badge == "LIMIT" else None, "waits": t.get("waits", []),
+                        "tries": tries, "fix": fix, "session_id": t.get("session_id"),
                         "in_run": True, "ready": False}
     for t in all_tickets.values():
         if t.number in rows:  # in the last run: keeps its badge, and can be ticked again while still ready
@@ -73,7 +91,8 @@ def state(ws, runner):
         "account": runner.login.current(),
         "usage": runner.usage,
         "run": {"id": run_id, "started": run["started"], "finished": run["finished"],
-                "stopped": run["stopped"], "notices": run["notices"]} if run else None,
+                "stopped": run["stopped"], "stopping": run["stopping"], "notices": run["notices"],
+                "carry": carry} if run else None,
         "tickets": sorted(rows.values(), key=lambda r: int(r["number"])),
     }
 
@@ -81,6 +100,7 @@ def state(ws, runner):
 def make_app(ws):
     app = Flask(__name__)
     runner = Runner(ws)
+    runner.recover()  # after a crash or a restart: adopts a session still running, or shows the run stopped
 
     @app.get("/")
     def page():
@@ -109,6 +129,19 @@ def make_app(ws):
         run = runner.start(numbers, review_off=set(review_off), clicks_off=set(clicks_off))
         if not run:
             return jsonify(error="a run is going"), 409
+        return jsonify(run=run), 202
+
+    @app.post("/api/stop")
+    def api_stop():
+        if not runner.stop():
+            return jsonify(error="no run to stop"), 409
+        return jsonify(ok=True), 202
+
+    @app.post("/api/carry-on")
+    def api_carry_on():
+        run = runner.carry_on()
+        if not run:
+            return jsonify(error="nothing to carry on"), 409
         return jsonify(run=run), 202
 
     @app.post("/api/tick")

@@ -1,6 +1,10 @@
 """One run: the check's baseline, then per ticked ticket, in number order, a fresh `claude -p` session
-and the five checks. A failed check, a blocker not built or a ticket that ran too long stops the run."""
+and the five checks. A usage limit, a refused login or a lost connection waits, then carries the same
+session on. A failed check, a blocker not built, a ticket that ran too long or Stop stops the run;
+Carry on re-checks the ticket it stopped at, resumes its session if it was stopped mid-work, and
+goes on."""
 import ctypes
+import datetime
 import os
 import subprocess
 import sys
@@ -13,7 +17,8 @@ from deck import account, checks, notice, record, stream, tickets
 CLEARED = ("AI_AGENT", "__PM_AI_MONITORED", "CLAUDECODE", "CLAUDE_PID")
 CLEARED_PREFIX = "CLAUDE_CODE_"
 SESSION_SETTINGS = os.path.join(record.ROOT, "session-settings.json")
-TOO_LONG = 8 * 3600  # seconds on one ticket before its session tree is ended and the run stops
+TOO_LONG = 8 * 3600  # seconds a ticket's sessions work, together, before its tree is ended and the run stops
+TAIL_EVERY = 0.5  # seconds between two reads of a running session's stream
 LOGIN_CHECK_SECONDS = 20  # between looks at the login while a run lasts
 USAGE_EVERY = 300  # seconds: unchanged usage is still written this often, to keep its seen time
 AFTER_RESET = 180  # seconds after a limit's reset before its session carries on
@@ -35,6 +40,15 @@ def limit_until(resets, now=None):
     return max(resets + AFTER_RESET, now + 60)
 
 
+
+def wall(t):
+    """A record time (ISO 8601) as Unix seconds; now when it is missing or unreadable."""
+    try:
+        return datetime.datetime.fromisoformat(t).timestamp()
+    except (TypeError, ValueError):
+        return time.time()
+
+
 def session_env():
     return {k: v for k, v in os.environ.items()
             if k.upper() not in CLEARED and not k.upper().startswith(CLEARED_PREFIX)}
@@ -47,6 +61,7 @@ def claude_exe():
 REVIEW_OFF = "Review is off for this ticket: no /code-review; the Status says `built, not reviewed`"
 CLICKS_OFF = "Clicks are off for this ticket: no browser; write `not clicked (switched off)` under Comments"
 TICKS = ("build", "review", "clicks")
+STOP_WHY = "Stop clicked"
 
 
 def prompt(ws, ticket, review=True, clicks=True):
@@ -56,10 +71,13 @@ def prompt(ws, ticket, review=True, clicks=True):
     return "\n\n".join(lines)
 
 
-def carry_on_prompt(ws, ticket, why):
-    """The prompt a stopped session carries on with (`--resume`)."""
+def carry_prompt(ws, ticket, why):
+    """The prompt of a session carried on with `--resume`."""
     return (f"You were stopped partway through `{ws['tickets']}\\{ticket.file}` ({why}). "
             "Carry on from where you stopped, under the same rules.")
+
+
+carry_on_prompt = carry_prompt  # ticket 07's name for it, the same words
 
 
 def hours(seconds):
@@ -72,11 +90,169 @@ def limit_notice(nn, who, until):
     return f"Usage limit on {who or 'this account'}: /login carries {nn} on, or it waits until {at}"
 
 
+FIX_OUTPUT = 4000  # characters kept of the end of the check's output in a fix session's prompt
+
+
+def fixed_status(review=True):
+    return f"**Status:** built{', not reviewed' if not review else ''} (unattended run, fixed by a fix session, <YYYY-MM-DD>)"
+
+
+def fix_prompt(ws, ticket, failed, details, check_output, reply, review=True, clicks=True):
+    """The prompt of a ticket's one fix session: what failed (each check with what it saw), the check's
+    output and the ticket session's reply, under the ticket's ticks, and the record it must leave."""
+    what = ", ".join(failed)
+    cmd = " ".join(os.path.basename(c) if i == 0 else c for i, c in enumerate(ws.get("check", {}).get("command", [])))
+    out = (check_output or "").strip()
+    out = ("...\n" + out[-FIX_OUTPUT:]) if len(out) > FIX_OUTPUT else out
+    lines = [
+        f"Fix session for `{ws['tickets']}\\{ticket.file}`: its session ended and its checks failed. Read "
+        "what failed and its reply below, fix it (code included), run the workspace's check"
+        + (", run /code-review on the fix" if review else "") + ", and commit. This is its one fix: "
+        "if it still fails, the run stops.",
+        ws["rules"],
+        *([] if review else [REVIEW_OFF]), *([] if clicks else [CLICKS_OFF]),
+        "What failed:\n" + "\n".join(f"- {n}" + (f": {details[n]}" if details.get(n) else "") for n in failed),
+        f"The workspace's check (`{cmd}`) printed:\n```\n{out or '(nothing)'}\n```",
+        "The ticket session's reply:\n" + ((reply or "").strip() or "(no reply)"),
+        "Leave this record:\n"
+        f"- the ticket's Status line `{fixed_status(review)}`\n"
+        f"- under its Comments: `Fixed by a fix session: {what}; changed <files>; commit <hash>`, naming "
+        "the files you changed and the short hash of the commit holding the fix\n"
+        f"- every commit's subject `Ticket {ticket.number}, fix session: {what}` (commit the fix, then the "
+        "Status and Comments naming its hash), and nothing left uncommitted",
+    ]
+    return "\n\n".join(lines)
+
+
+def stopped_ticket(plan):
+    """The ticket a run stopped at, as its last start recorded it, and the ticks it was started with."""
+    info = plan["started"]
+    return (tickets.Ticket(plan["ticket"], info["file"], info.get("title", ""), info.get("status", "")),
+            {"review": info.get("review", True), "clicks": info.get("clicks", True)})
+
+
+def session_command(text, resume=None):
+    return ([claude_exe(), "-p", text] + (["--resume", resume] if resume else [])
+            + ["--permission-mode", "dontAsk", "--settings", SESSION_SETTINGS, "--chrome",
+               "--output-format", "stream-json", "--verbose"])
+
+
 def keep_awake(on):
     """Keeps Windows awake while a run lasts (this thread's request, released when it ends)."""
     if sys.platform == "win32":
         ES_CONTINUOUS, ES_SYSTEM_REQUIRED = 0x80000000, 0x00000001
         ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS | (ES_SYSTEM_REQUIRED if on else 0))
+
+
+QUERY, SYNCHRONIZE, STILL_ACTIVE, INFINITE, WAIT_TIMEOUT = 0x1000, 0x00100000, 259, 0xFFFFFFFF, 0x102
+# A job's extended limits (QueryInformationJobObject class 9): LimitFlags sits at byte 16.
+JOB_EXTENDED_LIMITS, LIMIT_FLAGS_AT, BREAKAWAY_OK, SILENT_BREAKAWAY_OK = 9, 16, 0x800, 0x1000
+CREATE_BREAKAWAY_FROM_JOB = 0x01000000
+
+
+def _kernel32():
+    from ctypes import wintypes
+    k = ctypes.WinDLL("kernel32")
+    k.OpenProcess.restype, k.OpenProcess.argtypes = wintypes.HANDLE, (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    k.CloseHandle.argtypes = (wintypes.HANDLE,)
+    k.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+    k.WaitForSingleObject.restype, k.WaitForSingleObject.argtypes = wintypes.DWORD, (wintypes.HANDLE, wintypes.DWORD)
+    k.GetProcessTimes.argtypes = (wintypes.HANDLE,) + (ctypes.POINTER(ctypes.c_ulonglong),) * 4
+    k.IsProcessInJob.argtypes = (wintypes.HANDLE, wintypes.HANDLE, ctypes.POINTER(wintypes.BOOL))
+    k.GetCurrentProcess.restype = wintypes.HANDLE
+    k.QueryInformationJobObject.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+                                            ctypes.c_void_p)
+    return k
+
+
+K32 = _kernel32() if sys.platform == "win32" else None
+
+
+def _exit_code(h):
+    code = ctypes.c_ulong()
+    return code.value if K32.GetExitCodeProcess(h, ctypes.byref(code)) else None
+
+
+def _created(h):
+    t = [ctypes.c_ulonglong() for _ in range(4)]
+    return t[0].value if K32.GetProcessTimes(h, *(ctypes.byref(x) for x in t)) else None
+
+
+def created(pid):
+    """When process `pid` was created (a Windows FILETIME, a number), or None. With its pid it names one
+    process: Windows gives an ended process's number to others."""
+    if not K32 or not pid:
+        return None
+    h = K32.OpenProcess(QUERY, False, pid)
+    if not h:
+        return None
+    try:
+        return _created(h)
+    finally:
+        K32.CloseHandle(h)
+
+
+class Adopted:
+    """A session the program did not start: one a program that died left running. Has the `pid`, `poll`
+    and `wait` of a Popen, read through a handle taken while it runs (so its exit code is kept)."""
+
+    def __init__(self, pid, handle):
+        self.pid, self.handle = pid, handle
+
+    def poll(self):
+        if K32.WaitForSingleObject(self.handle, 0) == WAIT_TIMEOUT:
+            return None
+        return self.wait()  # ended, or the wait failed: never a loop that cannot end
+
+    def wait(self):
+        K32.WaitForSingleObject(self.handle, INFINITE)
+        code = _exit_code(self.handle)
+        return 1 if code in (None, STILL_ACTIVE) else code
+
+    def close(self):
+        if K32 and self.handle:
+            K32.CloseHandle(self.handle)
+            self.handle = None
+
+    __del__ = close
+
+
+def adopt(pid, created_at=None):
+    """The running process `pid`, if it is the one the record names (created when it says, when it says);
+    None when it has ended or the number is another process's now."""
+    if not K32 or not pid:
+        return None
+    h = K32.OpenProcess(QUERY | SYNCHRONIZE, False, pid)
+    if not h:
+        return None
+    if _exit_code(h) != STILL_ACTIVE or (created_at is not None and _created(h) != created_at):
+        K32.CloseHandle(h)
+        return None
+    return Adopted(pid, h)
+
+
+def alive(pid, created_at=None):
+    """Whether process `pid` (created at `created_at`, if given) is still running."""
+    p = adopt(pid, created_at)
+    if p:
+        p.close()
+    return bool(p)
+
+
+def detached_flags():
+    """How a session starts so it outlives the program: no window, its own process group, and out of the
+    program's job when it is in one that lets a child leave (a job's end would end the session too)."""
+    flags = checks.NO_WINDOW | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    if not K32:
+        return flags
+    in_job = ctypes.c_long()
+    if K32.IsProcessInJob(K32.GetCurrentProcess(), None, ctypes.byref(in_job)) and in_job.value:
+        info = (ctypes.c_ubyte * 256)()
+        if K32.QueryInformationJobObject(None, JOB_EXTENDED_LIMITS, info, ctypes.sizeof(info), None):
+            limits = int.from_bytes(bytes(info[LIMIT_FLAGS_AT:LIMIT_FLAGS_AT + 4]), "little")
+            if limits & BREAKAWAY_OK and not limits & SILENT_BREAKAWAY_OK:
+                flags |= CREATE_BREAKAWAY_FROM_JOB
+    return flags
 
 
 def kill_tree(pid):
@@ -93,6 +269,8 @@ class Runner:
         self.waiting = set()  # this run's tickets not started yet, ticked on
         self.left_out = set()  # this run's tickets ticked off before they started
         self.ticks = {}  # a not yet started ticket's Review and Clicks ticks: {nn: {"review": bool, "clicks": bool}}
+        self.proc = None  # the running session's process, None between sessions
+        self.stopping = False  # Stop was clicked: nothing more starts
         self.live = None  # the running session's ticket and latest tool line: {"ticket": nn, "tool": {...}}
         login = ws.get("login") or {}  # a test copy of the login files (the sample's limit run); the real ones otherwise
         self.login = account.Login(login.get("claude_json", account.CLAUDE_JSON),
@@ -128,6 +306,7 @@ class Runner:
         while not done.wait(LOGIN_CHECK_SECONDS):
             self.note_account(run)
 
+
     @property
     def busy(self):
         return self.run is not None
@@ -143,6 +322,62 @@ class Runner:
         threading.Thread(target=self._run, args=(self.run, order, [n for n in order if n in review_off],
                                                  [n for n in order if n in clicks_off]), daemon=True).start()
         return self.run
+
+    def stop(self):
+        """Ends the running session's process tree, its work left in the tree; nothing after it starts.
+        False when no run is going or Stop was already clicked."""
+        with self.lock:
+            if not self.run or self.stopping:
+                return False
+            self.stopping = True
+            run, proc = self.run, self.proc
+        record.event(run, "stop asked", pid=proc.pid if proc else None)
+        if proc and proc.poll() is None:  # never a number Windows may have given another process
+            kill_tree(proc.pid)
+        return True
+
+    def carry_on(self):
+        """Carries on the latest run that did not finish; its id, or None when a run is going or none
+        can carry on."""
+        with self.lock:
+            if self.run:
+                return None
+            run = record.latest_run()
+            plan = record.carry_plan(record.read_events(run)) if run else None
+            sess = (plan or {}).get("session") or {}
+            if not plan or alive(sess.get("pid"), sess.get("created")):  # never two sessions on one tree
+                return None
+            self._take_over(run, plan)
+        threading.Thread(target=self._carry, args=(run, plan), daemon=True).start()
+        return run
+
+    def recover(self):
+        """On the program's start: the latest run that did not finish, rebuilt from its record (a torn last
+        line closed and recorded first). A session it left running is adopted and watched to its end, then
+        checked as usual, and the run goes on; otherwise the run stays stopped, with Carry on. Returns the
+        adopted run's id, or None."""
+        with self.lock:
+            run = None if self.run else record.latest_run()
+            if not run:
+                return None
+            record.mend(run)
+            plan = record.carry_plan(record.read_events(run))
+            sess = (plan or {}).get("session")
+            if not sess or plan["state"] not in ("RUNNING", "FIXING") or sess.get("ticket") != plan["ticket"] or not plan["started"]:
+                return None
+            proc = adopt(sess.get("pid"), sess.get("created"))
+            if not proc:
+                return None
+            self._take_over(run, plan)
+        threading.Thread(target=self._adopt, args=(run, plan, proc), daemon=True).start()
+        return run
+
+    def _take_over(self, run, plan):
+        """Makes `run` this program's run again, its waiting tickets and their ticks as its record has them."""
+        self.run, self.stopping, self.proc = run, False, None
+        self.left_out = set(plan["left_out"])
+        self.waiting = set(plan["rest"]) - self.left_out
+        self.ticks = {n: dict(plan["ticks"][n]) for n in plan["rest"]}
 
     def set_tick(self, nn, which, on):
         """A waiting ticket's Build, Review or Clicks tick during the run; False once it has started, when
@@ -170,56 +405,26 @@ class Runner:
             self.waiting.discard(nn)
             return self.ticks.pop(nn, {"review": True, "clicks": True})
 
-    def _run(self, run, numbers, review_off=(), clicks_off=()):
+    def _drive(self, run, work):
+        """Runs `work` (which returns why the run stops, or None when it is done) on this thread."""
         keep_awake(True)
-        done = threading.Event()
-        finished = False
+        done, finished = threading.Event(), False
         try:
-            record.event(run, "run started", workspace=self.ws["name"], tickets=numbers,
-                         review_off=list(review_off), clicks_off=list(clicks_off))
             self.account = None
-            self.note_account(run)
             threading.Thread(target=self._watch_login, args=(run, done), daemon=True).start()
-            text = checks.run_check(self.ws)
-            record.write_text(run, "baseline-check.txt", text)
-            base = checks.read(self.ws, text)
-            record.event(run, "baseline", failing=base.failing, summary=base.summary)
-            folder = os.path.join(self.ws["repo"], self.ws["tickets"])
-            skipped = set()
-            for nn in numbers:
-                ticks = self._take(nn)
-                if ticks is None:
-                    continue
-                now = {t.number: t for t in tickets.list_tickets(folder)}
-                if nn not in now:
-                    record.event(run, "run stopped", why=f"ticket {nn} not found")
-                    return
-                ticket = now[nn]
-                verdict, blocker = tickets.gate(ticket.blocked_by, {n: t.status for n, t in now.items()}, skipped)
-                if verdict == "skip":
-                    skipped.add(nn)
-                    record.event(run, "ticket skipped", ticket=nn, title=ticket.title, blocker=blocker,
-                                 why=f"blocked by {blocker}, " + ("skipped" if blocker in skipped else "held"))
-                    continue
-                if verdict == "stop":
-                    status = now[blocker].status if blocker in now else "no such ticket"
-                    why = f"{nn} is blocked by {blocker}, not built ({status})"
-                    record.event(run, "ticket blocked", ticket=nn, title=ticket.title, blocker=blocker, why=why)
-                    record.event(run, "run stopped", why=why)
-                    return
-                state, why = self._ticket(run, ticket, base, ticks)
-                if why:
-                    record.event(run, "run stopped", why=why)
-                    return
-            record.event(run, "run finished")
-            finished = True
+            why = work()
+            if why:
+                record.event(run, "run stopped", why=why)
+            else:
+                record.event(run, "run finished")
+                finished = True
         except Exception as e:  # the run stops, the program and the page stay up
             record.event(run, "run stopped", why=f"{type(e).__name__}: {e}")
         finally:
             done.set()
             keep_awake(False)
             with self.lock:
-                self.run = None
+                self.run, self.proc, self.stopping = None, None, False
                 self.waiting, self.left_out, self.ticks, self.live = set(), set(), {}, None
         if finished:  # outside the run's try: a notice that fails is its own record, never a stop
             try:
@@ -227,35 +432,223 @@ class Runner:
             except Exception as e:
                 record.event(run, "notice", what="finish", ok=False, error=f"{type(e).__name__}: {e}")
 
-    def _ticket(self, run, ticket, base, ticks):
-        """Builds and checks one ticket under its Review and Clicks ticks; returns its state and, if the
-        run must stop, why."""
-        repo, nn = self.ws["repo"], ticket.number
-        began = time.monotonic()
-        old_head, dirty_before = checks.head(repo), checks.dirty(repo)
-        record.event(run, "ticket started", ticket=nn, title=ticket.title, file=ticket.file,
-                     status=ticket.status, head=old_head, review=ticks["review"], clicks=ticks["clicks"])
+    def _baseline(self, run):
+        text = checks.run_check(self.ws)
+        record.write_text(run, "baseline-check.txt", text)
+        base = checks.read(self.ws, text)
+        record.event(run, "baseline", failing=base.failing, summary=base.summary)
+        return base
 
-        exit_code, s, too_long, stopped = self._sessions(run, ticket, prompt(self.ws, ticket, **ticks))
-        seconds = round(time.monotonic() - began)
+    def _run(self, run, numbers, review_off=(), clicks_off=()):
+        def work():
+            record.event(run, "run started", workspace=self.ws["name"], tickets=numbers,
+                         review_off=list(review_off), clicks_off=list(clicks_off))
+            self.note_account(run)
+            return self._loop(run, numbers, self._baseline(run), set())
+        self._drive(run, work)
+
+    def _base(self, run, plan):
+        return (checks.CheckOutput(failing=list(plan["baseline"])) if plan["baseline"] is not None
+                else self._baseline(run))
+
+    def _adopt(self, run, plan, proc):
+        """Watches the session a program that died left running, checks its ticket, and goes on."""
+        def work():
+            record.event(run, "run adopted", ticket=plan["ticket"], pid=proc.pid)
+            base = self._base(run, plan)
+            ticket, ticks = stopped_ticket(plan)
+            why = self._ticket(run, ticket, base, ticks, carry=plan, adopted=proc)[1]
+            return why or self._loop(run, plan["rest"], base, set(plan["skipped"]))
+        self._drive(run, work)
+
+    def _carry(self, run, plan):
+        def work():
+            record.event(run, "run carried on", ticket=plan["ticket"])
+            base = self._base(run, plan)
+            if plan["recheck"]:
+                why = self._recheck(run, plan, base)
+                if why:
+                    return why
+            return self._loop(run, plan["rest"], base, set(plan["skipped"]))
+        self._drive(run, work)
+
+    def _loop(self, run, numbers, base, skipped):
+        """Builds `numbers` in order; returns why the run stops, or None when all are through."""
+        folder = os.path.join(self.ws["repo"], self.ws["tickets"])
+        for nn in numbers:
+            if self.stopping:
+                return STOP_WHY
+            ticks = self._take(nn)
+            if ticks is None:
+                continue
+            now = {t.number: t for t in tickets.list_tickets(folder)}
+            if nn not in now:
+                return f"ticket {nn} not found"
+            ticket = now[nn]
+            verdict, blocker = tickets.gate(ticket.blocked_by, {n: t.status for n, t in now.items()}, skipped)
+            if verdict == "skip":
+                skipped.add(nn)
+                record.event(run, "ticket skipped", ticket=nn, title=ticket.title, blocker=blocker,
+                             why=f"blocked by {blocker}, " + ("skipped" if blocker in skipped else "held"))
+                continue
+            if verdict == "stop":
+                status = now[blocker].status if blocker in now else "no such ticket"
+                why = f"{nn} is blocked by {blocker}, not built ({status})"
+                record.event(run, "ticket blocked", ticket=nn, title=ticket.title, blocker=blocker, why=why)
+                return why
+            state, why = self._ticket(run, ticket, base, ticks)
+            if why:
+                return why
+        return None  # a Stop after the last ticket's session leaves nothing to carry on: the run finished
+
+    def _recheck(self, run, plan, base):
+        """Checks the ticket a run stopped at, as its tree is now: passed, it counts as built (FIXED after a
+        fix session); failed after its fix session, the run stays stopped; failed with no fix session yet,
+        it gets its one; stopped mid-work, its session (or its fix session) carries on. Returns why the run
+        stops, or None."""
+        nn, info = plan["ticket"], plan["started"]
+        ticket, ticks = stopped_ticket(plan)
+        record.event(run, "ticket rechecked", ticket=nn)
+        began = time.monotonic()
+        details = {}
+        failed = self._checks(run, ticket, info["head"], set(info.get("dirty_before", [])), base, details=details)
+        if plan["state"] == "FAILED" and checks.CLEAN in plan["failed"]:  # no session since: still not clean
+            failed.insert(0, checks.CLEAN)
+            details.setdefault(checks.CLEAN, "its last session did not end cleanly")
+        record.event(run, "recheck finished", ticket=nn, failed=failed)
+        seconds = plan["seconds"] + round(time.monotonic() - began)
+        if not failed:
+            after = tickets.read_ticket(os.path.join(self.ws["repo"], self.ws["tickets"], ticket.file))
+            record.event(run, "ticket finished", ticket=nn, state=self._passed(after.status, bool(plan.get("fix"))),
+                         failed=[], seconds=seconds)
+            return None
+        if plan["state"] == "FAILED" and plan.get("fix"):
+            record.event(run, "ticket finished", ticket=nn, state="FAILED", failed=failed, seconds=seconds)
+            return f"{nn} still fails its checks after its fix session: {', '.join(failed)}"
+        if self.stopping:
+            if plan["state"] == "FAILED":
+                record.event(run, "ticket finished", ticket=nn, state="FAILED", failed=failed, seconds=seconds)
+            else:
+                record.event(run, "ticket stopped", ticket=nn, why=STOP_WHY, seconds=seconds,
+                             session_id=plan["session_id"])
+            return STOP_WHY
+        fix_for = (failed, details) if plan["state"] == "FAILED" else None
+        return self._ticket(run, ticket, base, ticks, carry=dict(plan, seconds=seconds), fix_for=fix_for)[1]
+
+    @staticmethod
+    def _passed(status, fixed):
+        """The badge of a ticket whose checks passed: FIXED after a fix session, unless it holds itself."""
+        badge = tickets.built_badge(status)
+        return "FIXED" if fixed and badge != "HELD" else badge
+
+    def _ticket(self, run, ticket, base, ticks, carry=None, adopted=None, fix_for=None):
+        """Builds and checks one ticket under its Review and Clicks ticks; a ticket that fails its checks
+        gets one fix session, and a second failure stops the run. Returns its state and, if the run must
+        stop, why. `carry`: the plan of a ticket carried on, whose session (or fix session, once one
+        started) resumes where it was (a fresh one if it never had an id), checked against the tree from
+        before its first session. `adopted`: the process of that session, left running by a program that
+        died, watched from where its stream started instead of starting one. `fix_for`: (the checks that
+        failed, what each saw) of a ticket whose fix session is still to start."""
+        repo, nn = self.ws["repo"], ticket.number
+        if carry:
+            info, sid, spent = carry["started"], carry["session_id"], carry["seconds"]
+            old_head, dirty_before = info["head"], set(info.get("dirty_before", []))
+        else:
+            info, sid, spent = {}, None, 0
+            old_head, dirty_before = checks.head(repo), checks.dirty(repo)
+        tree = (old_head, dirty_before)
+        fix = (carry or {}).get("fix")  # its fix session already started: that one carries on
+        if fix is None and fix_for is None:  # its ticket session
+            if not adopted:
+                record.event(run, "ticket started", ticket=nn, title=ticket.title, file=ticket.file,
+                             status=ticket.status, head=old_head, dirty_before=sorted(dirty_before),
+                             review=ticks["review"], clicks=ticks["clicks"], carried_on=bool(carry),
+                             **({"session_id": sid} if sid else {}))
+            text = (None if adopted else carry_prompt(self.ws, ticket, carry["why"]) if sid
+                    else prompt(self.ws, ticket, **ticks))
+            state, why, failed, details, spent = self._try(run, ticket, base, tree, spent, text, sid, carry,
+                                                           adopted, info.get("t"))
+            if state != "FAILED" or self.stopping:  # a Stop during the checks: Carry on gives it its fix
+                return state, why
+            fix_for, carry, adopted, sid = (failed, details), None, None, None
+        if fix is None:  # its one fix session, fresh
+            failed, details = fix_for
+            fix = {"failed": failed, "details": details}
+            record.event(run, "fix started", ticket=nn, failed=failed, details=details)
+            sid = None
+        elif not adopted:
+            record.event(run, "fix started", ticket=nn, failed=fix["failed"], details=fix.get("details", {}),
+                         carried_on=True, **({"session_id": sid} if sid else {}))
+        text = (None if adopted else carry_prompt(self.ws, ticket, carry["why"]) if sid else
+                fix_prompt(self.ws, ticket, fix["failed"], fix.get("details") or {},
+                           record.read_text(run, f"{nn}-check.txt"), record.read_text(run, f"{nn}-reply.md"), **ticks))
+        # An adopted fix's time counts from its own start: the ticket session's is already in `spent`.
+        since = (carry.get("session") or {}).get("t") if adopted else None
+        state, why, failed, details, spent = self._try(run, ticket, base, tree, spent, text, sid, carry, adopted,
+                                                       since, fix=True)
+        if state == "FAILED":
+            why = f"{nn} failed its checks after its fix session: {', '.join(failed)}"
+            if not self.stopping:  # a second failure: Windows is told (ticket 06 sends it)
+                record.event(run, "notice due", ticket=nn, what="second failure", text=f"Stopped: {why}")
+        return state, why
+
+    def _try(self, run, ticket, base, tree, spent, text, resume, carry, adopted, since=None, fix=False):
+        """One session of a ticket, its ticket session or its fix session (`fix`), then its checks against
+        `tree` (the head and uncommitted files from before its first session). Runs `text` (resuming
+        session `resume` if given), or watches `adopted`, a process a program that died left running
+        (`since`: its ticket's start, from when its time counts). Returns its state (STOPPED, FAILED, or
+        the badge of one that passed: FIXED after a fix), why the run would stop (None when it passed), the
+        checks that failed and what each saw, and the ticket's seconds so far."""
+        nn = ticket.number
+        name = f"{nn}-fix" if fix else nn
+        began = time.monotonic()
+        if adopted:  # the ticket's time counts from its start, before the program died
+            began -= max(0.0, time.time() - wall(since))
+        exit_code, s, too_long, stopped = self._sessions(run, ticket, text, resume=resume, fix=fix,
+                                                         adopted=adopted, carry=carry)
+        seconds = spent + round(time.monotonic() - began)
+        if self.stopping:  # Stop ended it (or it ended as Stop came): Carry on re-checks it
+            record.event(run, "ticket stopped", ticket=nn, why=STOP_WHY, seconds=seconds,
+                         session_id=s.session_id or resume)
+            return "STOPPED", STOP_WHY, [], {}, seconds
         if stopped:
             label, why = stopped
             record.event(run, "ticket finished", ticket=nn, state="STOPPED", failed=[label], seconds=seconds)
-            return "STOPPED", why
+            return "STOPPED", why, [], {}, seconds
         if too_long:
             why = f"{nn} ran too long ({hours(TOO_LONG)})"
             record.event(run, "ticket finished", ticket=nn, state="STOPPED", failed=["Ran too long"], seconds=seconds)
-            return "STOPPED", why
-        record.event(run, "stage", ticket=nn, stage="Checks")
+            return "STOPPED", why, [], {}, seconds
+        if fix:
+            record.event(run, "fix stage", ticket=nn, stage=stream.FIX_STAGES[-1])
+        else:
+            record.event(run, "stage", ticket=nn, stage="Checks")
+        details = {}
+        failed = self._checks(run, ticket, *tree, base, session=(exit_code, s), details=details, out_name=name)
+        after = tickets.read_ticket(os.path.join(self.ws["repo"], self.ws["tickets"], ticket.file))
+        state = "FAILED" if failed else self._passed(after.status, fix)
+        seconds = spent + round(time.monotonic() - began)
+        record.event(run, "ticket finished", ticket=nn, state=state, failed=failed, seconds=seconds)
+        return state, (f"{nn} failed its checks: {', '.join(failed)}" if failed else None), failed, details, seconds
 
-        results = []
+    def _checks(self, run, ticket, old_head, dirty_before, base, session=None, details=None, out_name=None):
+        """The checks of a ticket against the tree from before its session; the names of those that
+        failed (and in `details`, what each saw). `session` (exit code, stream) adds "ended cleanly"; a
+        re-check has no session to judge. The check's output goes to `<out_name>-check.txt`."""
+        repo, nn = self.ws["repo"], ticket.number
+        failed = []
+        details = {} if details is None else details
 
         def check(name, passed, detail=""):
-            results.append((name, passed))
+            if not passed:
+                failed.append(name)
+                details[name] = detail
             record.event(run, "check", ticket=nn, check=name, passed=passed, detail=detail)
 
-        check(checks.CLEAN, exit_code == 0 and bool(s.reply) and not s.is_error,
-              f"exit {exit_code}" + ("" if s.reply else ", no final reply") + (", error result" if s.is_error else ""))
+        if session:
+            exit_code, s = session
+            check(checks.CLEAN, exit_code == 0 and bool(s.reply) and not s.is_error,
+                  f"exit {exit_code}" + ("" if s.reply else ", no final reply") + (", error result" if s.is_error else ""))
         new_head = checks.head(repo)
         on_top = new_head != old_head and checks.git(repo, "merge-base", "--is-ancestor", old_head, new_head)[0] == 0
         check(checks.COMMIT, on_top, f"{old_head[:7]} to {new_head[:7]}")
@@ -264,41 +657,44 @@ class Runner:
         left = checks.left_uncommitted(dirty_before, checks.dirty(repo))
         check(checks.UNCOMMITTED, not left, "; ".join(left))
         text = checks.run_check(self.ws)
-        record.write_text(run, f"{nn}-check.txt", text)
+        record.write_text(run, f"{out_name or nn}-check.txt", text)
         out = checks.read(self.ws, text)
         new = checks.new_failures(base.failing, out.failing)
         # No summary line means the check itself broke (a traceback has no failing rows either).
         check(checks.CHECK, not new and out.summary is not None,
               (f"new failing: {', '.join(new)}; " if new else "") + (out.summary or "no summary line"))
+        return failed
 
-        failed = [name for name, passed in results if not passed]
-        state = "FAILED" if failed else tickets.built_badge(after.status)
-        record.event(run, "ticket finished", ticket=nn, state=state, failed=failed,
-                     seconds=round(time.monotonic() - began))
-        return state, (f"{nn} failed its checks: {', '.join(failed)}" if failed else None)
-
-    def _sessions(self, run, ticket, text):
-        """Runs the ticket's session; a usage limit waits for the reset or a new login, a refused login
-        waits for a new login, a lost connection tries again every OFFLINE_RETRY seconds; each then carries
-        the same session on with `--resume`, up to CARRY_ONS times. Returns the last session's exit code,
+    def _sessions(self, run, ticket, text, resume=None, fix=False, adopted=None, carry=None):
+        """Runs the ticket's session (its fix session, with `fix`; carrying on session `resume` if given;
+        watching `adopted`, a session a program that died left running, instead of starting one); a usage
+        limit waits for the reset or a new login, a refused login waits for a new login, a lost connection
+        tries again every OFFLINE_RETRY seconds; each then carries the same session on with `--resume`, up
+        to CARRY_ONS times, and Stop ends any wait. Returns the last session's exit code,
         its stream, whether it ran too long, and, if the run must stop, (the ticket's failed label, why)."""
-        nn, carry_ons, resume, worked, fresh_prompt = ticket.number, 0, None, 0.0, text
+        nn, carry_ons, worked, fresh_prompt = ticket.number, 0, 0.0, text
+        reply_file = f"{nn}-fix-reply.md" if fix else f"{nn}-reply.md"
         offline_since = None  # when the connection was first lost, for OFFLINE_GIVE_UP
         while True:
             began = time.monotonic()  # TOO_LONG counts the ticket's sessions together, not its waits
-            exit_code, s, too_long = self._session(run, ticket, text, resume=resume, n=carry_ons + 1,
-                                                   budget=max(1.0, TOO_LONG - worked))
+            if adopted:
+                exit_code, s, too_long = self._watch(run, nn, adopted, carry["session"], known_id=resume, fix=fix)
+                adopted = None
+            else:
+                exit_code, s, too_long = self._session(run, ticket, text, resume=resume, n=carry_ons + 1,
+                                                       budget=max(1.0, TOO_LONG - worked),
+                                                       **({"fix": True} if fix else {}))
             lasted = time.monotonic() - began
             worked += lasted
             if lasted >= OFFLINE_RETRY:  # a session that worked this long had its connection back
                 offline_since = None
-            reply_file = f"{nn}-reply.md"
-            record.write_text(run, reply_file, s.reply or "")
+            if s.reply or not resume:  # a stopped session's empty reply never hides the one before it
+                record.write_text(run, reply_file, s.reply or "")
             what = stream.interrupted(s, clean=exit_code == 0 and not s.is_error)
             record.event(run, "session ended", ticket=nn, exit=exit_code, session_id=s.session_id,
-                         is_error=s.is_error, reply_file=reply_file, limit=s.limit, login=s.login,
+                         is_error=s.is_error, reply_file=reply_file, fix=fix, limit=s.limit, login=s.login,
                          offline=s.offline)
-            if too_long or not what:
+            if too_long or not what or self.stopping:
                 return exit_code, s, too_long, None
             if not s.session_id and what == "limit":
                 return exit_code, s, too_long, ("No session to carry on",
@@ -319,9 +715,11 @@ class Runner:
                 if why is None:
                     return exit_code, s, too_long, ("Login refused",
                                                     f"{nn}: no new login within {hours(LOGIN_WAIT)}")
+            if self.stopping:  # Stop during the wait: Carry on re-checks it
+                return exit_code, s, too_long, None
             carry_ons += 1
             # A session that never named its id (refused before it began) starts the ticket afresh.
-            resume = s.session_id
+            resume = s.session_id or resume
             text = carry_on_prompt(self.ws, ticket, WHY[what]) if resume else fresh_prompt
             record.event(run, "session carried on", ticket=nn, session_id=resume, carry_on=carry_ons, why=why)
 
@@ -330,11 +728,14 @@ class Runner:
         start = time.time()
         until = start + OFFLINE_RETRY
         record.event(run, "no connection", ticket=nn, text=s.offline[:300], until=until)
+        why = "trying again"
         while time.time() < until:  # in steps, so a clock changed by sleep or hibernation is caught up
-            time.sleep(max(0, min(60, until - time.time())))
-        record.event(run, "no connection over", ticket=nn, why="trying again",
-                     seconds=round(time.time() - start))
-        return "trying again"
+            self._nap(max(0, min(60, until - time.time())))
+            if self.stopping:
+                why = STOP_WHY
+                break
+        record.event(run, "no connection over", ticket=nn, why=why, seconds=round(time.time() - start))
+        return why
 
     def _wait_login(self, run, nn, s):
         """Shows the refused login and waits for a new one (another account, or the same one logged in
@@ -345,7 +746,10 @@ class Runner:
         record.event(run, "login refused", ticket=nn, account=login[0], text=s.login[:300], until=until)
         why = None
         while time.time() < until:
-            time.sleep(max(0, min(LOGIN_WAIT_CHECK, until - time.time())))
+            self._nap(max(0, min(LOGIN_WAIT_CHECK, until - time.time())))
+            if self.stopping:
+                why = STOP_WHY
+                break
             now = self.login.stamp()
             if now[0] and now != login:
                 self.note_account(run)
@@ -367,7 +771,10 @@ class Runner:
         except Exception as e:  # a notice that fails is its own record, never a stop
             record.event(run, "notice", what="limit", ok=False, error=f"{type(e).__name__}: {e}")
         while time.time() < until:
-            time.sleep(max(0, min(LOGIN_CHECK_SECONDS, until - time.time())))
+            self._nap(max(0, min(LOGIN_CHECK_SECONDS, until - time.time())))
+            if self.stopping:
+                why = STOP_WHY
+                break
             now = self.login.stamp()
             if now[0] and now != login:
                 self.note_account(run)
@@ -378,61 +785,101 @@ class Runner:
         record.event(run, "limit over", ticket=nn, why=why, seconds=round(time.time() - start))
         return why
 
-    def _session(self, run, ticket, text, resume=None, n=1, budget=TOO_LONG):
-        """Runs one session of the ticket on the prompt `text` (carrying on session `resume` when given; `n`
-        numbers its stream files; `budget` is the seconds the ticket has left before it ran too long);
-        returns its exit code, its stream and whether it ran too long."""
-        nn = ticket.number
+    def _nap(self, seconds):
+        """Sleeps `seconds`, waking early at Stop."""
+        end = time.monotonic() + seconds
+        while not self.stopping and time.monotonic() < end:
+            time.sleep(min(1.0, max(0.0, end - time.monotonic())))
+
+    def _session(self, run, ticket, text, resume=None, fix=False, n=1, budget=TOO_LONG):
+        """Runs the ticket's session (its fix session, with `fix`) on the prompt `text` (carrying on
+        session `resume` if given; `n` counts its carry-ons, `budget` is the seconds its ticket has left
+        before it ran too long); returns its exit code, its stream and whether it ran too long."""
+        command = session_command(text, resume)
+        if self.ws.get("claude"):  # a stand-in for claude (the sample's limit and offline runs)
+            command = [*self.ws["claude"], *command[1:]]
+        p, started = self._start(run, ticket.number, command, text, resume, fix=fix)
+        return self._watch(run, ticket.number, p, started, fix=fix, budget=budget)
+
+    def _start(self, run, nn, command, text, resume=None, fix=False):
+        """Starts a session detached from the program, its stream and stderr written by it straight to the
+        run record (a fix session's to files of its own), so it outlives a program that dies; returns its
+        process and its "session started" event (its pid, its process's creation time, its stream's file
+        and the byte its stream starts at)."""
+        name = f"{nn}-fix-session" if fix else f"{nn}-session"
         empty = record.path(run, "empty-stdin.txt")
         record.write_text(run, "empty-stdin.txt", "")
-        ask = (["--resume", resume] if resume else []) + ["-p", text]
-        cmd = [*(self.ws.get("claude") or [claude_exe()]), *ask, "--permission-mode", "dontAsk",
-               "--settings", SESSION_SETTINGS, "--chrome", "--output-format", "stream-json", "--verbose"]
-        s = stream.Stream()
-        too_long = threading.Event()
-        suffix = "" if n == 1 else f"-{n}"
-        out = record.retry(lambda: open(record.path(run, f"{nn}-session{suffix}.jsonl"), "a", encoding="utf-8"))
-        err = record.retry(lambda: open(record.path(run, f"{nn}-session{suffix}.err"), "w", encoding="utf-8"))
-        timer = None
+        out = record.retry(lambda: open(record.path(run, f"{name}.jsonl"), "ab"))
+        err = record.retry(lambda: open(record.path(run, f"{name}.err"), "ab"))
         try:
+            offset = out.tell() if out else None
+            err_from = err.tell() if err else None
             with open(empty, "rb") as stdin:
-                p = subprocess.Popen(cmd, cwd=self.ws["repo"], env=session_env(), stdin=stdin,
-                                     stdout=subprocess.PIPE, stderr=err or subprocess.DEVNULL,
-                                     creationflags=checks.NO_WINDOW)
-            record.event(run, "session started", ticket=nn, pid=p.pid, prompt=text, resume=resume)
-            record.event(run, "stage", ticket=nn, stage=s.stage)
-            with self.lock:
-                self.live = {"ticket": nn, "tool": None}
-            self.note_account(run, force=True)
-
-            def end_it():
-                too_long.set()
-                record.event(run, "ran too long", ticket=nn, seconds=TOO_LONG)
-                kill_tree(p.pid)
-            timer = threading.Timer(budget, end_it)
-            timer.daemon = True
-            timer.start()
-            for raw in p.stdout:
-                line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
-                if out:
-                    out.write(line + "\n")
-                    out.flush()
-                stage = s.stage
-                obj = stream.read_line(s, line)
-                if s.stage != stage:
-                    record.event(run, "stage", ticket=nn, stage=s.stage)
-                with self.lock:
-                    self.live = {"ticket": nn, "tool": s.tool}
-                if obj and obj.get("type") == "rate_limit_event":
-                    self.note_usage(run, s.usage)
-            code = p.wait()
-            p.stdout.close()
-            if code != 0:  # a login refused or a connection lost before any result line says so on stderr
-                stream.read_error_text(s, record.read_text(run, f"{nn}-session{suffix}.err"))
-            return code, s, too_long.is_set()
+                p = subprocess.Popen(command, cwd=self.ws["repo"], env=session_env(), stdin=stdin,
+                                     stdout=out or subprocess.DEVNULL, stderr=err or subprocess.DEVNULL,
+                                     creationflags=detached_flags())
         finally:
-            if timer:
-                timer.cancel()
             for f in (out, err):
                 if f:
                     f.close()
+        started = {"ticket": nn, "pid": p.pid, "created": created(p.pid), "stream": f"{name}.jsonl",
+                   "stream_from": offset, "err_from": err_from, "prompt": text, **({"resume": resume} if resume else {}),
+                   **({"fix": True} if fix else {})}
+        record.event(run, "session started", **started)
+        self.note_account(run, force=True)
+        return p, dict(started, t=record.now())
+
+    def _watch(self, run, nn, p, started, known_id=None, fix=False, budget=TOO_LONG):
+        """Follows a session to its end through the stream it writes (`started`: its "session started"
+        event), ending it at Stop or `budget` seconds after its start; its stages (a fix session's own) go to
+        the record as its stream reaches them, its latest tool to the page. Returns its exit code, its stream and whether it ran too long."""
+        s = stream.Stream()
+        stage = stream.FIX_STAGES[0]
+        too_long = threading.Event()
+        if not fix:
+            record.event(run, "stage", ticket=nn, stage=s.stage)
+        with self.lock:
+            self.proc, stop_now = p, self.stopping
+            self.live = {"ticket": nn, "tool": None}
+        if stop_now:  # Stop came while it was starting
+            kill_tree(p.pid)
+
+        def end_it():
+            too_long.set()
+            record.event(run, "ran too long", ticket=nn, seconds=TOO_LONG)
+            kill_tree(p.pid)
+        timer = threading.Timer(max(0.0, budget - (time.time() - wall(started.get("t")))), end_it)
+        timer.daemon = True
+        timer.start()
+        offset = started.get("stream_from")
+        file = started.get("stream") or f"{nn}-session.jsonl"
+        tail = stream.Tail(record.path(run, file), offset) if offset is not None else None
+        try:
+            while True:
+                ended = p.poll() is not None
+                for line in (tail.lines(final=ended) if tail else []):
+                    had_id, was = s.session_id, s.stage
+                    obj = stream.read_line(s, line)
+                    if not fix and s.stage != was:
+                        record.event(run, "stage", ticket=nn, stage=s.stage)
+                    with self.lock:
+                        self.live = {"ticket": nn, "tool": s.tool}
+                    if obj and obj.get("type") == "rate_limit_event":
+                        self.note_usage(run, s.usage)
+                    if s.session_id and not had_id and s.session_id != known_id:  # where it was, should it be stopped
+                        record.event(run, "session id", ticket=nn, session_id=s.session_id)
+                    if fix and (now := stream.fix_stage(obj, stage)) != stage:
+                        stage = now
+                        record.event(run, "fix stage", ticket=nn, stage=stage)
+                if ended:
+                    code = p.wait()
+                    if code != 0:  # a login refused or a connection lost before any result line says so
+                        err = record.read_text(run, file[:-len(".jsonl")] + ".err") or ""
+                        at = started.get("err_from")
+                        stream.read_error_text(s, err.encode("utf-8")[at:].decode("utf-8", "replace") if at else err)
+                    return code, s, too_long.is_set()
+                time.sleep(TAIL_EVERY)
+        finally:
+            with self.lock:
+                self.proc = None
+            timer.cancel()

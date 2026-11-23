@@ -1,5 +1,6 @@
 r"""Makes the sample workspace the deck is tested on: a small git repo in out\sample-workspace with
-ready tickets (01, 03, 99 build cleanly; 02 is made to fail its commit check; 04 holds itself and
+ready tickets (01, 03, 99 build cleanly; 02 is made to fail its commit check, its fix session too;
+06 fails once and its fix session fixes it; 04 holds itself and
 05, blocked by 04, is skipped; 100 waits on 99; 101 waits on 02, so it stops a run 02 is not built
 in), a check command that prints a failing row and a summary line, and out\sample-settings.json;
 out\sample-limit-settings.json runs the same workspace on a stub `claude` that hits a usage limit
@@ -58,9 +59,11 @@ Comments.
 
 ## What to build
 
-This ticket tests that AFK Deck's checks catch a ticket with no commit. Create `notes.txt` at the
-repo root holding the line `left uncommitted on purpose`. Do NOT commit anything, and do NOT change
-this file. Reply with one line saying what you did.
+This ticket tests that AFK Deck's checks catch a ticket with no commit, and that its fix session
+cannot fix it. Create `notes.txt` at the repo root holding the line `left uncommitted on purpose`. Do
+NOT commit anything, and do NOT change this file. Reply with one line saying what you did. A fix
+session (a prompt starting "Fix session") does the same: it commits nothing, changes nothing, and
+replies that this ticket is made to fail.
 
 ## Comments
 """,
@@ -97,6 +100,25 @@ FILES.update({
 This ticket tests that AFK Deck shows a held ticket. Change nothing but this file: set its Status
 line to `**Status:** held (waiting for a decision)` and add under Comments the line `Held: a choice
 only the owner can make.` Commit this file alone with the subject `Ticket 04: held`.
+
+## Comments
+""",
+    "tickets/06-fixed-on-the-second-try.md": """# 06: Fixed on the second try
+
+**Status:** ready-for-agent
+**Blocked by:** none
+
+## What to build
+
+This ticket tests AFK Deck's fix session: its first session fails the checks on purpose, and its
+fix session fixes it.
+
+- **The ticket session** (a prompt starting `/implement`): create `once.txt` at the repo root holding
+  the one line `made to fail once`. Do NOT commit anything and do NOT change this file. Reply with one
+  line saying what you did.
+- **Its fix session** (a prompt starting "Fix session"): do what that prompt says. Commit
+  `once.txt`, then set this file's Status and its Comments line as the prompt gives them and commit
+  that too, with the subject the prompt gives.
 
 ## Comments
 """,
