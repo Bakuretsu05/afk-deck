@@ -127,6 +127,8 @@ a.button:hover { border-color: var(--accent); }
 .st .t { font-size: 12px; }
 .acct { font-size: 13px !important; overflow-wrap: anywhere; }
 .toolline { display: flex; gap: 8px; align-items: baseline; margin: 4px 0 12px; font-size: 12px; color: var(--soft); min-width: 0; }
+.summary-lines { margin: 12px 0; padding-left: 18px; font-size: 13px; color: var(--soft); }
+.summary-lines li { padding: 2px 0; }
 .browsers { list-style: none; margin: 0 0 8px; padding: 0; }
 .browsers li { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 0; font-size: 13px; }
 .v.no { color: var(--bad); }
@@ -218,9 +220,15 @@ const LABEL = {build: "Build", review: "Review", clicks: "Clicks"};
 const tickBox = (kind, n, st) => !st.show ? "" :
   `<label class="tick" title="${LABEL[kind]} ${n}"><input type="checkbox" data-kind="${kind}" data-n="${n}" ${st.on ? "checked" : ""} ${st.can ? "" : "disabled"} aria-label="${LABEL[kind]} ${n}"></label>`;
 
+// Finished, until New run: the run bar says so and the side shows the summary. New run is remembered in
+// this browser only (a convenience; the page is right without it).
+let newRun = null;
+try { newRun = localStorage.getItem("afk-new-run"); } catch (e) {}
+const finishedView = () => !!(S.run && !S.running && S.run.finished && newRun !== S.run.id);
+
 function runBar(inRun) {
   const bar = $("runbar");
-  if (!S.run || !inRun.length) { bar.hidden = true; return; }
+  if (!S.run || !inRun.length || (!S.running && S.run.finished && !finishedView())) { bar.hidden = true; return; }
   const counted = inRun.filter(t => t.badge !== "LEFT OUT");
   const built = counted.filter(t => ["BUILT", "BUILT, NO REVIEW", "FIXED"].includes(t.badge)).length;
   const end = S.run.finished || (S.run.stopped && S.run.stopped.t);
@@ -251,7 +259,20 @@ function runBar(inRun) {
     $("carry").onclick = carryOn;
     return;
   }
-  const how = S.running ? "" : S.run.finished ? "Finished" : "";
+  if (finishedView()) {  // Finished: N of M built; New run goes back to Ready
+    bar.className = "panel banner runbar";
+    bar.innerHTML = `<div class="grow"><div class="big" id="finished">Finished: ${built} of ${counted.length} built</div>${segs}
+      <div class="sub">Each ticket waits for your own click before you mark it done · <span class="mono">${time}</span>${told ? " · " + told : ""}</div></div>
+      <button id="new-run">New run</button>`;
+    $("new-run").onclick = () => {
+      newRun = S.run.id;
+      try { localStorage.setItem("afk-new-run", newRun); } catch (e) {}
+      render();
+    };
+    return;
+  }
+  const ending = S.running && S.run.ending ? (S.run.ending === "Summary" ? "Writing the summary" : "Click pass") : "";
+  const how = S.running ? ending : S.run.finished ? "Finished" : "";
   const stop = S.running ? `<button id="stop" class="stop" ${S.run.stopping || acting ? "disabled" : ""}>${S.run.stopping ? "Stopping…" : "Stop"}</button>` : "";
   const fixing = S.running && inRun.find(t => t.badge === "FIXING" && t.fix);
   if (fixing) {  // the Fixing banner: which ticket, the failed checks, fix 1 of 1
@@ -312,7 +333,7 @@ function render() {
 
   const b = $("banner");
   const limited = S.running && inRun.find(t => t.badge === "LIMIT" && t.limit);
-  b.hidden = S.running && !limited;
+  b.hidden = (S.running && !limited) || finishedView();
   b.className = "panel banner" + (limited ? " wait" : "");
   if (limited && limited.limit.what === "offline") {
     const L = limited.limit;
@@ -458,6 +479,7 @@ function renderSide(inRun, views) {
       ${tool}${checkList(cur)}</div></div>` + latestReply(replied[replied.length - 1]);
     return;
   }
+  if (finishedView()) { $("side").innerHTML = summarySide(inRun); return; }
   if (!S.running && S.run && S.run.carry) {
     $("side").innerHTML = before + (S.run.carry.state === "CHROME" ? browsersSide() : "") + stoppedSide(S.run.carry, inRun);
     return;
@@ -498,6 +520,25 @@ function latestReply(t) {
        <pre class="reply" id="reply">${esc(t.reply)}${t.reply_cut ? "…" : ""}</pre>
        <a class="button" id="open-reply" href="/reply/${encodeURIComponent(S.run.id)}/${encodeURIComponent(t.number)}" target="_blank" rel="noopener">Open in full</a>`;
   return `<div class="panel side"><h2>Latest reply</h2><div class="body">${body}</div></div>`;
+}
+
+// Summary for you: the run's counts, the click pass, the field notes, and Marvin's summary (Open in full).
+function summarySide(inRun) {
+  const n = badges => inRun.filter(t => badges.includes(t.badge)).length;
+  const sm = S.run.summary, cp = S.run.click_pass;
+  const tiles = [["Built", n(["BUILT", "BUILT, NO REVIEW", "HELD"])], ["Fixed", n(["FIXED"])],
+                 ["Not reviewed", n(["BUILT, NO REVIEW"])], ["Not built", n(["FAILED", "STOPPED", "SKIPPED"])]];
+  const lines = [
+    !cp ? "No clicks skipped" : cp.skipped ? `Clicks skipped: ${esc(cp.left.join(", "))}, no Chrome for the click pass`
+      : `Clicks skipped then done: <span class="mono">${esc(cp.done.join(", ") || "none")}</span>${cp.left.length ? ` · still skipped <span class="mono">${esc(cp.left.join(", "))}</span>` : ""}`,
+    sm && sm.notes ? `Field notes written: <span class="mono">${esc(sm.notes_file)}</span>` : `<span class="no">Field notes not written</span>`,
+  ];
+  return `<div class="panel side"><h2>Summary for you</h2><div class="body">
+    <div class="tiles">${tiles.map(([k, v]) => `<div class="tile"><div class="k">${k}</div><div class="v mono" data-count="${k}">${v}</div></div>`).join("")}</div>
+    <ul class="summary-lines" id="summary-lines">${lines.map(l => `<li>${l}</li>`).join("")}</ul>
+    ${sm && sm.written ? `<pre class="reply" id="summary">${esc(sm.preview || "")}</pre>
+      <a class="button" id="open-summary" href="/summary/${encodeURIComponent(S.run.id)}" target="_blank" rel="noopener">Open in full</a>`
+      : `<span class="empty">No summary written</span>`}</div></div>`;
 }
 
 // Browsers this PC has: each browser the latest check listed (another machine's never used), and this

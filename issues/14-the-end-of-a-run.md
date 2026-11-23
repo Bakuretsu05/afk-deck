@@ -3,7 +3,7 @@
 # 14: The end of a run: the click pass, Marvin's summary and the field notes
 
 **Category:** enhancement
-**Status:** ready-for-agent
+**Status:** built (2026-11-23)
 **Blocked by:** 11, 12, 13
 **Design:** `design.md`: The end of a run, The records (field notes), The seven states (Finished);
 `field-notes\README.md`.
@@ -20,10 +20,50 @@
 
 ## Acceptance criteria
 
-- [ ] On a sample run with one ticket's clicks skipped, the click pass runs and its result lands in
+- [x] On a sample run with one ticket's clicks skipped, the click pass runs and its result lands in
       that ticket's Comments.
-- [ ] The field notes entry lists every stop, pause, limit wait, Chrome gap and fix in the run with
+- [x] The field notes entry lists every stop, pause, limit wait, Chrome gap and fix in the run with
       the time each cost, and holds no ticket title or account email.
-- [ ] Clicked in Chrome: Finished, the summary panel, Open in full, New run back to Ready.
+- [x] Clicked in Chrome: Finished, the summary panel, Open in full, New run back to Ready.
 
 ## Comments
+
+**2026-11-23, built (main).**
+
+- Built: `deck\endrun.py` reads which built tickets with Clicks on have a `Clicks skipped:` line and no
+  `Click pass:` line, and turns the run record into the run's facts (every stop, pause, limit, login
+  and connection wait, Chrome gap, fix that worked or not, Carry on and note, each with its time and
+  cost; accounts named A, B; no ticket titles). After the last ticket the runner starts the click pass
+  (only when such a ticket exists, after a Chrome check), then the summary session with the facts in
+  its prompt: `runs\<run>\summary.md` and `field-notes\<date>-run-<HHMM>.md`, committed in the records'
+  repo (the settings' `records`, the deck's own repo when unset). Then "run finished", then the finish
+  notice. The page: the run bar says "Click pass" or "Writing the summary" meanwhile; Finished shows
+  "Finished: N of M built", "Each ticket waits for your own click before you mark it done", **New
+  run**, and Summary for you (counts, clicks skipped then done, the field notes file, the summary's
+  start, Open in full at `/summary/<run>`). New run goes back to Ready.
+- A ticket session with Clicks on, in a workspace that names browsers, is told how to skip its
+  clicks (`endrun.CLICKS_SKIP`); the design's prompt is unchanged otherwise.
+- Tests: `tests\test_endrun.py`, 6 tests (which tickets need the pass, the facts with their costs and
+  no `@`, the file name, the fold of the end events).
+- Found by clicking and fixed: the fold looked up every event's ticket number, so the click pass's
+  "session id" event raised `KeyError` and stopped the run (the page then got 500s). The fold now
+  skips events naming a session that is no ticket of the run.
+- Clicked in Chrome on `out\sample-chrome-settings.json` (stub sessions): Start 01 with Clicks on, the
+  stub skipped its clicks; the run bar showed Click pass; Finished showed "Clicks skipped then done:
+  01" and the field notes file; 01's Comments got `Click pass: clicked the page (stub)`, committed.
+  Open in full opened the summary page; New run went back to Ready (9 tickets ready, Start).
+- One real summary session (real `claude`) on the sample run that stopped and carried on: it wrote
+  `summary.md` and a field notes entry with the stop (3 min) and the Carry on, each with a "product
+  would need" line, no email and no ticket title, and committed it in `out\sample-records`.
+- Decided without Marvin:
+  1. Skipped clicks are a `Clicks skipped:` line under Comments; with no Chrome at the end the click
+     pass is skipped and recorded, never a pause (`decisions\0033`).
+  2. The program gives the summary session the run's facts, so the field notes do not depend on the
+     session finding every stop in `events.jsonl`.
+  3. New run is remembered in the browser only (localStorage); without it the page shows Finished
+     again after a reload, nothing else changes.
+- Left out: the Ready screen's other three ticks, and phone notices (ticket 16's window).
+- Not claimed before building (built straight after 11 in the same session).
+- To click: `python\python.exe -B make-sample.py`, write
+  `[{"deviceId": "11111111-aaaa-4aaa-8aaa-111111111111", "name": "Browser 1"}]` to
+  `out\stub-browsers.json`, `afk-deck.bat out\sample-chrome-settings.json`, tick 01 only, Start.

@@ -30,6 +30,25 @@ pre{{white-space:pre-wrap;background:#1C212A;border-radius:8px;padding:16px;marg
 </head><body><h1>{title}</h1><pre id="reply">{html.escape(text)}</pre></body></html>"""
 
 
+SUMMARY_PREVIEW = 1500  # characters of Marvin's summary the Finished panel shows
+
+
+def summary_page(run_id):
+    """Marvin's whole summary of a run as its own page, or None when the run has none."""
+    if run_id not in (os.listdir(record.RUNS) if os.path.isdir(record.RUNS) else []):
+        return None
+    text = record.read_text(run_id, "summary.md")
+    if text is None:
+        return None
+    title = html.escape(f"Run {run_id}: summary")
+    return f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><title>{title}</title>
+<style>body{{margin:0;padding:24px;background:#0E1014;color:#E7E9EE;font:14px/1.5 Inter,system-ui,sans-serif}}
+h1{{font:600 18px "Space Grotesk",sans-serif;margin:0 0 16px}}
+pre{{white-space:pre-wrap;background:#1C212A;border-radius:8px;padding:16px;margin:0;color:#C9D1DD;font-size:13px}}
+@media (prefers-color-scheme: light){{body{{background:#F4F6F9;color:#12151B}}pre{{background:#EEF1F5;color:#2C3340}}}}</style>
+</head><body><h1>{title}</h1><pre id="summary">{html.escape(text)}</pre></body></html>"""
+
+
 def state(ws, runner):
     folder = os.path.join(ws["repo"], ws["tickets"])
     all_tickets = {t.number: t for t in tickets.list_tickets(folder)}
@@ -94,7 +113,9 @@ def state(ws, runner):
         "run": {"id": run_id, "started": run["started"], "finished": run["finished"],
                 "stopped": run["stopped"], "stopping": run["stopping"], "notices": run["notices"],
                 "carry": carry, "notes": run["notes"], "last_note": run["last_note"],
-                "chrome": run["chrome"]} if run else None,
+                "chrome": run["chrome"], "ending": run["ending"], "click_pass": run["click_pass"],
+                "summary": run["summary"] and dict(run["summary"], preview=(text("summary.md") or "")[:SUMMARY_PREVIEW])}
+        if run else None,
         "tickets": sorted(rows.values(), key=lambda r: int(r["number"])),
     }
 
@@ -111,6 +132,12 @@ def make_app(ws):
     @app.get("/api/state")
     def api_state():
         return jsonify(state(ws, runner))
+
+    @app.get("/summary/<run_id>")
+    def summary(run_id):
+        """Open in full: Marvin's whole summary of a run."""
+        page = summary_page(run_id)
+        return page if page is not None else abort(404)
 
     @app.get("/reply/<run_id>/<nn>")
     def reply(run_id, nn):

@@ -22,6 +22,7 @@ import sys
 ROOT = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(ROOT, "out")
 REPO = os.path.join(OUT, "sample-workspace")
+RECORDS = os.path.join(OUT, "sample-records")  # stands in for the deck's repo, where field notes are committed
 SAMPLE_BROWSER = "11111111-aaaa-4aaa-8aaa-111111111111"  # the sample's made-up Chrome on this PC
 OTHER_BROWSER = "99999999-ffff-4fff-8fff-999999999999"  # a made-up Chrome on another machine
 
@@ -152,6 +153,15 @@ def main():
     git("config", "user.email", "sample@example.invalid")
     git("add", ".")
     git("commit", "-q", "-m", "Sample workspace")
+    # The end of a run's field notes go to this repo, never the deck's own, while testing on the sample.
+    if os.path.exists(RECORDS):
+        shutil.rmtree(RECORDS, onerror=lambda f, p, e: (os.chmod(p, stat.S_IWRITE), f(p)))
+    os.makedirs(os.path.join(RECORDS, "field-notes"))
+    shutil.copy(os.path.join(ROOT, "field-notes", "README.md"), os.path.join(RECORDS, "field-notes"))
+    for args in (("init", "-q", "-b", "main"), ("config", "user.name", "AFK Deck sample"),
+                 ("config", "user.email", "sample@example.invalid"), ("add", "."),
+                 ("commit", "-q", "-m", "Sample records")):
+        subprocess.run(["git", "-C", RECORDS, *args], check=True, capture_output=True)
     settings = {"workspaces": [{
         "name": "sample-workspace",
         "repo": REPO,
@@ -160,6 +170,7 @@ def main():
                   "failing": r"^Row (\d+),", "summary": "samples answer"},
         "rules": "Read RULES.md first.",
         "browsers": [],
+        "records": RECORDS,
         **({"port": int(sys.argv[1])} if len(sys.argv) > 1 else {}),
     }]}
     with open(os.path.join(OUT, "sample-settings.json"), "w", encoding="utf-8") as f:

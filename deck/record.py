@@ -148,15 +148,22 @@ def last_time(events):
     return next((e["t"] for e in reversed(events) if e.get("t") and e.get("event") != "torn line skipped"), None)
 
 
+# Events that may name a ticket the fold has not seen yet.
+MAKES_TICKET = ("ticket started", "ticket skipped", "ticket blocked", "chrome missing", "note", "chrome check")
+
+
 def fold(events):
     """The run's state from its events: when it started, whether it finished, each ticket's state.
 
     A ticket's `tries` are its sessions that ended in a stop or a finish and its re-checks, each with
     its time, state and what failed."""
     run = {"started": None, "finished": None, "stopped": None, "stopping": None, "tickets": {}, "order": [],
-           "notices": [], "notes": 0, "last_note": None, "chrome": None}
+           "notices": [], "notes": 0, "last_note": None, "chrome": None,
+           "ending": None, "click_pass": None, "summary": None}
     for e in events:
         kind, nn = e.get("event"), e.get("ticket")
+        if nn is not None and nn not in run["tickets"] and kind not in MAKES_TICKET:
+            continue  # a session that is no ticket (the click pass, the summary), or a ticket not in this run
         if kind == "run started":
             run["started"] = e["t"]
             review_off, clicks_off = set(e.get("review_off", [])), set(e.get("clicks_off", []))
@@ -177,6 +184,16 @@ def fold(events):
             run["tickets"][nn]["session_id"] = e.get("session_id")
         elif kind == "stop asked":
             run["stopping"] = e["t"]
+        elif kind in ("click pass started", "summary started"):  # the end of the run, after the last ticket
+            run["ending"] = "Click pass" if kind == "click pass started" else "Summary"
+        elif kind in ("click pass ended", "click pass skipped"):
+            run["ending"] = None
+            run["click_pass"] = {"done": e.get("done", []), "left": e.get("left", e.get("tickets", [])),
+                                 "skipped": kind == "click pass skipped"}
+        elif kind == "summary ended":
+            run["ending"] = None
+            run["summary"] = {"t": e["t"], "written": bool(e.get("summary")), "notes": bool(e.get("notes")),
+                              "notes_file": e.get("notes_file")}
         elif kind == "chrome check":  # the header's Chrome status and the Browsers panel: the latest check
             run["chrome"] = {"t": e["t"], "ok": bool(e.get("ok")), "account": e.get("account"),
                              "listed": e.get("listed", []), "error": e.get("error")}

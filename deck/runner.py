@@ -11,7 +11,7 @@ import sys
 import threading
 import time
 
-from deck import account, checks, chrome, notice, record, stream, tickets
+from deck import account, checks, chrome, endrun, notice, record, stream, tickets
 
 # Markers that make this PC's app control deny a `claude` started from inside another (exit 400, a popup).
 CLEARED = ("AI_AGENT", "__PM_AI_MONITORED", "CLAUDECODE", "CLAUDE_PID")
@@ -66,9 +66,11 @@ STOP_WHY = "Stop clicked"
 
 
 def prompt(ws, ticket, review=True, clicks=True):
-    """The ticket's `/implement` line, the settings' rules line, and one line per tick that is off."""
+    """The ticket's `/implement` line, the settings' rules line, and one line per tick that is off; with
+    Clicks on in a workspace that clicks, what to do when no browser answers."""
     lines = [f"/implement {ws['tickets']}\\{ticket.file}", ws["rules"]]
     lines += ([] if review else [REVIEW_OFF]) + ([] if clicks else [CLICKS_OFF])
+    lines += [endrun.CLICKS_SKIP] if clicks and chrome.wanted(ws) else []
     return "\n\n".join(lines)
 
 
@@ -413,7 +415,7 @@ class Runner:
         try:
             self.account = None
             threading.Thread(target=self._watch_login, args=(run, done), daemon=True).start()
-            why = work()
+            why = work() or self._end(run)
             if why:
                 record.event(run, "run stopped", why=why)
             else:
@@ -740,6 +742,35 @@ class Runner:
             text = carry_on_prompt(self.ws, ticket, WHY[what]) if resume else fresh_prompt
             record.event(run, "session carried on", ticket=nn, session_id=resume, carry_on=carry_ons, why=why)
 
+    def _end(self, run):
+        """After the last ticket: one click pass if any built ticket skipped its clicks, then the summary
+        session (Marvin's summary in the run record, the run's field notes entry committed in the records'
+        repo). Neither stops the run; returns why it stops (Stop only), or None."""
+        items = endrun.skipped_clicks(self.ws, record.fold(record.read_events(run)))
+        if items and not self.stopping:
+            numbers = [nn for nn, _ in items]
+            if chrome.wanted(self.ws) and not self._chrome_ok(run, None):
+                record.event(run, "click pass skipped", tickets=numbers, why="no Chrome")
+            else:
+                record.event(run, "click pass started", tickets=numbers)
+                code, s, _ = self._session(run, tickets.Ticket("click-pass", ""), endrun.click_pass_prompt(self.ws, items))
+                record.write_text(run, "click-pass-reply.md", s.reply or "")
+                left = [nn for nn, _ in endrun.skipped_clicks(self.ws, record.fold(record.read_events(run)))]
+                record.event(run, "click pass ended", exit=code, done=[n for n in numbers if n not in left], left=left)
+        if self.stopping:
+            return STOP_WHY
+        repo = self.ws.get("records") or record.ROOT
+        notes = os.path.join(repo, "field-notes", endrun.notes_file(run))
+        summary = record.path(run, "summary.md")
+        facts = endrun.digest(record.read_events(run))
+        record.write_text(run, "facts.md", "\n".join(facts) + "\n")
+        record.event(run, "summary started")
+        code, s, _ = self._session(run, tickets.Ticket("summary", ""),
+                                   endrun.summary_prompt(self.ws, run, facts, summary, notes), cwd=repo)
+        record.event(run, "summary ended", exit=code, summary=os.path.exists(summary), notes=os.path.exists(notes),
+                     notes_file=os.path.relpath(notes, repo))
+        return STOP_WHY if self.stopping else None
+
     def _chrome_ok(self, run, nn):
         """Runs the Chrome check before `nn` and records it; whether one of this PC's browsers is listed."""
         record.write_text(run, "empty-stdin.txt", "")
@@ -826,17 +857,17 @@ class Runner:
         while not self.stopping and time.monotonic() < end:
             time.sleep(min(1.0, max(0.0, end - time.monotonic())))
 
-    def _session(self, run, ticket, text, resume=None, fix=False, n=1, budget=TOO_LONG):
+    def _session(self, run, ticket, text, resume=None, fix=False, n=1, budget=TOO_LONG, cwd=None):
         """Runs the ticket's session (its fix session, with `fix`) on the prompt `text` (carrying on
         session `resume` if given; `n` counts its carry-ons, `budget` is the seconds its ticket has left
         before it ran too long); returns its exit code, its stream and whether it ran too long."""
         command = session_command(text, resume)
         if self.ws.get("claude"):  # a stand-in for claude (the sample's limit and offline runs)
             command = [*self.ws["claude"], *command[1:]]
-        p, started = self._start(run, ticket.number, command, text, resume, fix=fix)
+        p, started = self._start(run, ticket.number, command, text, resume, fix=fix, **({"cwd": cwd} if cwd else {}))
         return self._watch(run, ticket.number, p, started, fix=fix, budget=budget)
 
-    def _start(self, run, nn, command, text, resume=None, fix=False):
+    def _start(self, run, nn, command, text, resume=None, fix=False, cwd=None):
         """Starts a session detached from the program, its stream and stderr written by it straight to the
         run record (a fix session's to files of its own), so it outlives a program that dies; returns its
         process and its "session started" event (its pid, its process's creation time, its stream's file
@@ -850,7 +881,7 @@ class Runner:
             offset = out.tell() if out else None
             err_from = err.tell() if err else None
             with open(empty, "rb") as stdin:
-                p = subprocess.Popen(command, cwd=self.ws["repo"], env=session_env(), stdin=stdin,
+                p = subprocess.Popen(command, cwd=cwd or self.ws["repo"], env=session_env(), stdin=stdin,
                                      stdout=out or subprocess.DEVNULL, stderr=err or subprocess.DEVNULL,
                                      creationflags=detached_flags())
         finally:
