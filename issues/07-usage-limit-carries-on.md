@@ -3,7 +3,7 @@
 # 07: A usage limit waits, or follows a /login, and carries on the same session
 
 **Category:** enhancement
-**Status:** ready-for-agent
+**Status:** built (unattended run, 2026-11-20)
 **Blocked by:** 05, 06
 **Design:** `design.md`: What can interrupt a ticket (usage limit, account switched, interrupted
 too often), The seven states (Usage limit); `decisions\0005`, `0010`.
@@ -21,10 +21,54 @@ too often), The seven states (Usage limit); `decisions\0005`, `0010`.
 
 ## Acceptance criteria
 
-- [ ] `unittest` on made-up streams: a limit in a middle `result` line is found; the reset time is
+- [x] `unittest` on made-up streams: a limit in a middle `result` line is found; the reset time is
       read from `resetsAt`.
-- [ ] A made-up limit (a stub `claude` on the sample workspace) shows the Limit state, and a change
+- [x] A made-up limit (a stub `claude` on the sample workspace) shows the Limit state, and a change
       of `~/.claude.json`'s account in a test copy carries the session on with `--resume`.
-- [ ] Clicked in Chrome: the Limit banner and countdown.
+- [x] Clicked in Chrome: the Limit banner and countdown.
 
 ## Comments
+
+**Built (unattended run, 2026-11-20).**
+
+- `deck\stream.py`: every `result` line is read for a limit (status 429, or an error result saying
+  "hit your ... limit"); the reset comes from the `rate_limit_event` (`resetsAt` when it says
+  `rejected`, else the reset of a window at 100%). `deck\account.py`: `Login.stamp()` is the account
+  plus the write time of `.credentials.json`.
+- `deck\runner.py`: at a limit the ticket shows LIMIT, a Windows notice goes out ("Usage limit on
+  <account>: /login carries <NN> on, or it waits until HH:MM"), and it waits until the reset plus 3
+  minutes or until the login changes (looked at every 20 s), then carries on with `--resume <id>` and
+  the design's carry-on prompt. Each session has its own stream file (`01-session-2.jsonl`). A 31st
+  limit on one ticket stops the run ("interrupted too often (30 carry-ons)").
+- `deck\page.html`: the Limit banner (account, the `/login` line, reset and carry-on times, a
+  countdown that ticks each second), the LIMIT badge, and Now building "Paused · work saved, session
+  kept".
+- `tests\test_limit.py` (23 tests, made-up samples); 84 tests pass. `tests\stub_claude.py` and
+  `out\sample-limit-settings.json` (made by `make-sample.py`): a stub `claude` that hits a limit,
+  with the login read from `out\login\`.
+
+**Proved on made-up samples, not a real limit:** a real usage limit, `/login` and account switch
+can only be shown by a real run. The stub run on the sample workspace, clicked in Chrome (this PC's
+profile `b93d2a26...`, and before the review fixes `bee0db11...`): Start 01, the Limit banner showed
+account A with the countdown moving (1:59:54, then 1:59:48), a Windows notice was recorded as shown;
+changing `out\login\.claude.json` to account B carried the same session on with `--resume
+stub-session-1` 6 s later, and 01 ended BUILT with a new commit.
+
+**Decided without Marvin (unattended run):**
+
+1. The "hit your ... limit" text counts only on an error result (status 429 counts on any result):
+   a finished reply that quotes the phrase, as this deck's own tickets do, is not a limit.
+2. The login is compared from the moment of the limit, not the session's start, so a token refreshed
+   during the session does not end the wait at once. A token refresh *during* the wait still counts
+   as a new login (the design's write-time rule): the session carries on, hits the limit again and
+   waits again, costing a carry-on.
+3. "Ran too long" (8 hours) adds up the ticket's sessions; the limit waits do not count.
+4. No reset named: it waits 30 minutes; a reset already past still waits 1 minute.
+5. Two settings keys used only by the sample: `claude` (the command to start) and `login` (where the
+   login files are). A real workspace leaves them out.
+6. No Stop on the Limit banner yet: Stop is ticket 09 (lane b); it will need to end the limit wait
+   too.
+
+**Click:** with the deck on the sample, start `afk-deck.bat out\sample-limit-settings.json`, Start
+ticket 01 alone, see LIMIT and the countdown; then change the email in `out\login\.claude.json` and
+see 01 go BUILT within a minute.

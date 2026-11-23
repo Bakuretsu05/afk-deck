@@ -6,6 +6,7 @@ import datetime
 import json
 import os
 import sys
+import threading
 import time
 
 from deck.stream import STAGES
@@ -45,13 +46,17 @@ def path(run, name):
     return os.path.join(RUNS, run, name)
 
 
+WRITING = threading.Lock()  # the run's thread and its login watcher both write events
+
+
 def event(run, kind, **fields):
     line = json.dumps({"t": now(), "event": kind, **fields}, ensure_ascii=False) + "\n"
 
     def write():
         with open(path(run, EVENTS), "a", encoding="utf-8") as f:
             f.write(line)
-    retry(write)
+    with WRITING:
+        retry(write)
 
 
 def write_text(run, name, text):
@@ -69,11 +74,26 @@ def read_text(run, name):
         return None
 
 
-def latest_run():
+def runs_newest_first():
     if not os.path.isdir(RUNS):
-        return None
+        return []
     runs = [d for d in os.listdir(RUNS) if os.path.isfile(path(d, EVENTS))]
-    return max(runs, key=lambda d: os.path.getmtime(path(d, EVENTS)), default=None)
+    return sorted(runs, key=lambda d: os.path.getmtime(path(d, EVENTS)), reverse=True)
+
+
+def latest_run():
+    return next(iter(runs_newest_first()), None)
+
+
+def last_usage():
+    """The last `usage` event of the newest run that has one, with `seen` its time; None if none has."""
+    for run in runs_newest_first():
+        found = [e for e in read_events(run) if e.get("event") == "usage"]
+        if found:
+            e = found[-1]
+            return {"five_hour": e.get("five_hour"), "seven_day": e.get("seven_day"),
+                    "account": e.get("account"), "seen": e.get("t")}
+    return None
 
 
 def read_events(run):
@@ -87,9 +107,14 @@ def read_events(run):
     return out
 
 
+# A ticket's waits, each shown LIMIT with what it waits for, and the events that end them.
+WAITS = {"limit": "limit", "login refused": "login", "no connection": "offline"}
+WAITS_OVER = {"limit over": "limit", "login over": "login", "no connection over": "offline"}
+
+
 def fold(events):
     """The run's state from its events: when it started, whether it finished, each ticket's state."""
-    run = {"started": None, "finished": None, "stopped": None, "tickets": {}, "order": []}
+    run = {"started": None, "finished": None, "stopped": None, "tickets": {}, "order": [], "notices": []}
     for e in events:
         kind, nn = e.get("event"), e.get("ticket")
         if kind == "run started":
@@ -125,6 +150,14 @@ def fold(events):
                 stages.append({"stage": e["stage"], "t": e["t"]})
         elif kind == "session ended":
             run["tickets"][nn].update(reply_file=e.get("reply_file"), exit=e.get("exit"))
+        elif kind in WAITS:  # waiting for the reset, a new login or the network, its session kept
+            run["tickets"][nn].update(state="LIMIT", limit={
+                "what": WAITS[kind], "account": e.get("account"), "resets": e.get("resets"),
+                "until": e.get("until"), "text": e.get("text"), "since": e["t"]})
+        elif kind in WAITS_OVER:  # the time the wait cost
+            run["tickets"][nn].setdefault("waits", []).append({"what": WAITS_OVER[kind], "seconds": e.get("seconds")})
+        elif kind == "session carried on":
+            run["tickets"][nn].update(state="RUNNING", limit=None, carry_ons=e.get("carry_on"))
         elif kind == "check":
             run["tickets"][nn].setdefault("checks", []).append(
                 {"name": e["check"], "passed": e["passed"], "detail": e.get("detail", "")})
@@ -135,4 +168,6 @@ def fold(events):
             run["stopped"] = {"t": e["t"], "why": e.get("why", "")}
         elif kind == "run finished":
             run["finished"] = e["t"]
+        elif kind == "notice":
+            run["notices"].append({"t": e["t"], "what": e.get("what"), "ok": bool(e.get("ok"))})
     return run

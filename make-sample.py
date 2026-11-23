@@ -1,7 +1,10 @@
 r"""Makes the sample workspace the deck is tested on: a small git repo in out\sample-workspace with
 ready tickets (01, 03, 99 build cleanly; 02 is made to fail its commit check; 04 holds itself and
 05, blocked by 04, is skipped; 100 waits on 99; 101 waits on 02, so it stops a run 02 is not built
-in), a check command that prints a failing row and a summary line, and out\sample-settings.json.
+in), a check command that prints a failing row and a summary line, and out\sample-settings.json;
+out\sample-limit-settings.json runs the same workspace on a stub `claude` that hits a usage limit
+(tests\stub_claude.py), with its login read from out\login\; out\sample-offline-settings.json runs it
+losing its connection once, out\sample-login-settings.json with its login refused once.
 
     python\python.exe -B make-sample.py [port]    (a build lane passes its own; 8766 otherwise)
     afk-deck.bat out\sample-settings.json
@@ -135,6 +138,28 @@ def main():
     }]}
     with open(os.path.join(OUT, "sample-settings.json"), "w", encoding="utf-8") as f:
         json.dump(settings, f, indent=2)
+    # The same workspace with a stub `claude` that hits a made-up usage limit, and a test copy of the login
+    # files: changing out\login\.claude.json's account carries the session on, the real login untouched.
+    login = os.path.join(OUT, "login")
+    os.makedirs(login, exist_ok=True)
+    with open(os.path.join(login, ".claude.json"), "w", encoding="utf-8") as f:
+        json.dump({"oauthAccount": {"emailAddress": "account-a@example.invalid"}}, f)
+    with open(os.path.join(login, ".credentials.json"), "w", encoding="utf-8") as f:
+        f.write("{}")
+    limit = json.loads(json.dumps(settings))
+    limit["workspaces"][0].update(
+        claude=[os.path.join(ROOT, "python", "python.exe"), "-B", os.path.join(ROOT, "tests", "stub_claude.py")],
+        login={"claude_json": os.path.join(login, ".claude.json"),
+               "credentials": os.path.join(login, ".credentials.json")})
+    with open(os.path.join(OUT, "sample-limit-settings.json"), "w", encoding="utf-8") as f:
+        json.dump(limit, f, indent=2)
+    # The same stub losing its connection once (a Cloudflare page): it tries again 10 minutes later.
+    # Or its login refused once (a 401): changing out\login\.claude.json's account carries it on.
+    for mode in ("offline", "login"):
+        s = json.loads(json.dumps(limit))
+        s["workspaces"][0]["claude"].append("--" + mode)
+        with open(os.path.join(OUT, f"sample-{mode}-settings.json"), "w", encoding="utf-8") as f:
+            json.dump(s, f, indent=2)
     print(f"sample workspace ready: {REPO}")
 
 

@@ -3,7 +3,7 @@
 # 08: A lost connection or a refused login waits and carries on
 
 **Category:** enhancement
-**Status:** ready-for-agent
+**Status:** built (unattended run, 2026-11-20)
 **Blocked by:** 07
 **Design:** `design.md`: What can interrupt a ticket (login refused, no connection), Lessons from
 the old scripts (Cloudflare).
@@ -18,8 +18,70 @@ the old scripts (Cloudflare).
 
 ## Acceptance criteria
 
-- [ ] `unittest` on made-up results: a Cloudflare 403 page is the network; a 401 is the login; a
+- [x] `unittest` on made-up results: a Cloudflare 403 page is the network; a 401 is the login; a
       finished reply that mentions a login in passing is neither.
-- [ ] A stub `claude` that fails offline once then succeeds: the ticket carries on and builds.
+- [x] A stub `claude` that fails offline once then succeeds: the ticket carries on and builds.
 
 ## Comments
+
+**Built (unattended run, 2026-11-20).**
+
+- `deck\stream.py`: an error result names a **lost connection** (`ENOTFOUND`, `ECONNRESET`,
+  `ETIMEDOUT`, `EAI_AGAIN`, "Can't reach the API", overloaded, "Connection error", or a Cloudflare
+  page) or a **refused login** (status 401/403, or a login message such as "Please run /login",
+  never with a Cloudflare page). A failed session's stderr is read the same way. `interrupted()` puts
+  a limit first, then the login, then the network.
+- `deck\runner.py`: a lost connection waits 10 minutes and carries on the same session with
+  `--resume` and "(a lost connection)"; 3 hours without a connection stops the run (STOPPED, "No
+  connection"). A refused login waits for a new `/login` (another account, or the same one again),
+  looked at each minute, up to 12 hours, then carries on ("(a refused login)"); none stops the run
+  ("Login refused"). Every wait counts toward the 30 carry-ons.
+- Run record: `no connection` / `no connection over` and `login refused` / `login over` events, each
+  end with `seconds`; `limit over` now has `seconds` too.
+- `deck\page.html`: while it waits, the row shows LIMIT with "now: no connection" or "now: login
+  refused". The banner shows "No connection", the error and a countdown to the next try, or "Login
+  refused on <account>" with the `/login` line and a countdown to the 12-hour stop. Afterwards the
+  row keeps each kind of wait and its time ("login refused 1m 0s", "no connection 2× 20m").
+- `tests\test_interrupt.py` (23 tests, made-up samples, including the stub run below on a temporary
+  git repo). 105 tests pass. `tests\stub_claude.py` has `--offline` (a Cloudflare 403) and `--login`
+  (a 401) modes. `make-sample.py` writes `out\sample-offline-settings.json` and
+  `out\sample-login-settings.json`.
+
+**Proved on made-up samples, not a real outage or login:** a real lost connection, Cloudflare page
+or refused login can only be shown by a real run.
+
+**Clicked in Chrome** (this PC's profile `b93d2a26...`, deck on 8767):
+
+- **Login sample, Start 01:** the banner read "Login refused on account-a" with the 401 text and a
+  countdown from 11:59:54, and the row read LIMIT, "now: login refused". Changing
+  `out\login\.claude.json` to account B carried the same session (`stub-session-1`) on 60 s later.
+  01 ended BUILT, its row reading "login refused 1m 0s".
+- **Offline sample, Start 01:** the Cloudflare 403 showed as "No connection" (never a login) with
+  "Tries again in 0:09:53" and "now: no connection". At 10 minutes the same session carried on with
+  "(a lost connection)", and 01 ended BUILT, its row reading "no connection 10m 0s".
+- Both runs used the runner before the review fixes (decisions 2 and 3 below). The page itself was
+  current, and those fixes are proved by unit tests.
+
+**Decided without Marvin (unattended run):**
+
+1. Badges: no new badge. A wait for the network or a login shows LIMIT (the wait color), with what it
+   waits for written under it, because `design.md`'s badge list has no other waiting badge
+   (`decisions\0029`, renumbered from 0022 at the merge).
+2. A lost connection or refused login counts only when the session did not end cleanly (exit not 0,
+   or its last result an error). A passing network error in a middle line of a session that went on
+   to finish is not a wait. A usage limit still counts from any line (ticket 07).
+3. The 3 hours count from the first lost connection. A carried-on session that works longer than
+   one 10-minute retry before losing it again starts the count afresh.
+4. A refused login or lost connection with no session id (it failed before the session began)
+   starts the ticket afresh with its first prompt. A limit with no session id still stops the run
+   (ticket 07). The old runner stopped for a lost connection here; nothing was built yet, so starting
+   afresh loses nothing.
+5. "Connection error" added to the network patterns: it is Claude Code's message when the network
+   is down. Stderr of a failed session is read too, as the old runner did.
+6. Any 403 that is not a Cloudflare page is the login, as `design.md` says ("401/403").
+
+**Click:** remake the sample (`python\python.exe -B make-sample.py 8767`), start `afk-deck.bat
+out\sample-login-settings.json`, and Start 01 alone. You should see "Login refused" and its
+countdown. Change the email in `out\login\.claude.json` and see 01 go BUILT within a minute, its row
+keeping "login refused 1m 0s". For a lost connection use `out\sample-offline-settings.json`: it
+carries on after 10 minutes.

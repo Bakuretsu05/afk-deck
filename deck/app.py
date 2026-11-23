@@ -41,7 +41,7 @@ def state(ws, runner):
         for nn in run["order"]:
             t = run["tickets"][nn]
             badge = t["state"]
-            if badge == "RUNNING" and run["stopped"]:
+            if badge in ("RUNNING", "LIMIT") and run["stopped"]:
                 badge = "STOPPED"
             known = all_tickets.get(nn, tickets.Ticket(nn, ""))
             reply = record.read_text(run_id, t["reply_file"]) if t.get("reply_file") else None
@@ -55,6 +55,7 @@ def state(ws, runner):
                         "stages": t.get("stages", []), "sessions": t.get("sessions", 0),
                         "finished": t.get("finished"),
                         "tool": live["tool"] if live and live["ticket"] == nn else None,
+                        "limit": t.get("limit") if badge == "LIMIT" else None, "waits": t.get("waits", []),
                         "in_run": True, "ready": False}
     for t in all_tickets.values():
         if t.number in rows:  # in the last run: keeps its badge, and can be ticked again while still ready
@@ -69,8 +70,10 @@ def state(ws, runner):
         "check": " ".join(os.path.basename(c) if i == 0 else c for i, c in enumerate(check)),
         "running": runner.busy,
         "stages": list(stream.STAGES),
+        "account": runner.login.current(),
+        "usage": runner.usage,
         "run": {"id": run_id, "started": run["started"], "finished": run["finished"],
-                "stopped": run["stopped"]} if run else None,
+                "stopped": run["stopped"], "notices": run["notices"]} if run else None,
         "tickets": sorted(rows.values(), key=lambda r: int(r["number"])),
     }
 
