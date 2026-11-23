@@ -5,7 +5,9 @@ ready tickets (01, 03, 99 build cleanly; 02 is made to fail its commit check, it
 in), a check command that prints a failing row and a summary line, and out\sample-settings.json;
 out\sample-limit-settings.json runs the same workspace on a stub `claude` that hits a usage limit
 (tests\stub_claude.py), with its login read from out\login\; out\sample-offline-settings.json runs it
-losing its connection once, out\sample-login-settings.json with its login refused once.
+losing its connection once, out\sample-login-settings.json with its login refused once;
+out\sample-chrome-settings.json builds on the stub at once, its Chrome check a stand-in
+(tests\stub_chrome.py) listing out\stub-browsers.json, written with only another machine's browser.
 
     python\python.exe -B make-sample.py [port]    (a build lane passes its own; 8766 otherwise)
     afk-deck.bat out\sample-settings.json
@@ -20,6 +22,8 @@ import sys
 ROOT = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(ROOT, "out")
 REPO = os.path.join(OUT, "sample-workspace")
+SAMPLE_BROWSER = "11111111-aaaa-4aaa-8aaa-111111111111"  # the sample's made-up Chrome on this PC
+OTHER_BROWSER = "99999999-ffff-4fff-8fff-999999999999"  # a made-up Chrome on another machine
 
 FILES = {
     "RULES.md": """# Rules for unattended sessions
@@ -182,6 +186,17 @@ def main():
         s["workspaces"][0]["claude"].append("--" + mode)
         with open(os.path.join(OUT, f"sample-{mode}-settings.json"), "w", encoding="utf-8") as f:
             json.dump(s, f, indent=2)
+    # This PC's browser is made up; the stand-in check lists out\stub-browsers.json, at first only another
+    # machine's browser, so a run with Clicks on pauses at CHROME until the file lists this PC's.
+    s = json.loads(json.dumps(limit))
+    s["workspaces"][0]["claude"].append("--build")
+    s["workspaces"][0].update(browsers=[SAMPLE_BROWSER],
+                              chrome_check=[os.path.join(ROOT, "python", "python.exe"), "-B",
+                                            os.path.join(ROOT, "tests", "stub_chrome.py")])
+    with open(os.path.join(OUT, "sample-chrome-settings.json"), "w", encoding="utf-8") as f:
+        json.dump(s, f, indent=2)
+    with open(os.path.join(OUT, "stub-browsers.json"), "w", encoding="utf-8") as f:
+        json.dump([{"deviceId": OTHER_BROWSER, "name": "Another machine"}], f)
     print(f"sample workspace ready: {REPO}")
 
 

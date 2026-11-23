@@ -127,6 +127,9 @@ a.button:hover { border-color: var(--accent); }
 .st .t { font-size: 12px; }
 .acct { font-size: 13px !important; overflow-wrap: anywhere; }
 .toolline { display: flex; gap: 8px; align-items: baseline; margin: 4px 0 12px; font-size: 12px; color: var(--soft); min-width: 0; }
+.browsers { list-style: none; margin: 0 0 8px; padding: 0; }
+.browsers li { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 0; font-size: 13px; }
+.v.no { color: var(--bad); }
 .toolline .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 #side:not(:empty) + #note { margin-top: 16px; }
 #note textarea { width: 100%; resize: vertical; background: var(--tile); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; font: 14px/1.45 Inter, system-ui, sans-serif; }
@@ -141,6 +144,7 @@ a.button:hover { border-color: var(--accent); }
   <span class="ws" id="ws"></span>
   <div class="hfacts">
     <div class="hf"><div class="k">Logged in</div><div class="v mono" id="account">none</div></div>
+    <div class="hf"><div class="k">Chrome</div><div class="v mono" id="chrome">not checked</div></div>
     <div class="hf" id="u-five_hour"></div>
     <div class="hf" id="u-seven_day"></div>
   </div>
@@ -229,6 +233,14 @@ function runBar(inRun) {
     : `<span id="told" class="no">Windows notice failed at <span class="mono">${clock(n.t)}</span></span>`;
   bar.hidden = false;
   bar.className = "panel banner runbar" + (!S.running && S.run.stopped ? " bad" : "");
+  if (carry && carry.state === "CHROME") {  // paused for Chrome: which account needs its window; Carry on
+    bar.className = "panel banner runbar wait";
+    bar.innerHTML = `<div class="grow"><div class="big" id="chrome-why">Paused: ${esc(carry.why)}</div>${segs}
+      <div class="sub">Open its Chrome window with the Claude extension connected, then Carry on · <span id="built">${built} of ${counted.length} built</span></div></div>
+      <button id="carry" ${acting ? "disabled" : ""}>Carry on</button>`;
+    $("carry").onclick = carryOn;
+    return;
+  }
   if (carry) {  // the Stopped banner: why, what is left, the time; Carry on from NN
     const left = carry.left.length ? carry.left.join(" → ") : "none";
     const at = S.run.stopped && S.run.stopped.t;
@@ -261,6 +273,11 @@ function stamp(t) {
 }
 function header() {
   $("account").textContent = S.account || "none";
+  // Chrome: the latest check's account when one of this PC's browsers was listed, else none.
+  const ch = S.run && S.run.chrome;
+  $("chrome").textContent = !(S.browsers || []).length ? "not used" : !ch ? "not checked"
+    : ch.ok ? (ch.account || "connected") : "none";
+  $("chrome").className = "v mono" + (ch && !ch.ok && (S.browsers || []).length ? " no" : "");
   // Numbers seen under another login are that account's, not this one's.
   const other = S.usage && S.usage.account && S.usage.account !== S.account;
   const u = other ? null : S.usage;
@@ -344,7 +361,7 @@ function render() {
       const by = t.blocked_by && t.blocked_by.length ? t.blocked_by.join(", ") : "";
       time = by ? "after " + by : "";
     }
-    const why = (["FAILED", "SKIPPED", "STOPPED"].includes(v.badge) && t.failed && t.failed.length
+    const why = (["FAILED", "SKIPPED", "STOPPED", "CHROME"].includes(v.badge) && t.failed && t.failed.length
       ? `<span class="why${v.badge === "SKIPPED" ? " sub" : ""}">${esc(t.failed.join(", "))}</span>` : "") + waitLine(t, v.badge);
     return `<tr data-ticket="${t.number}" class="${v.badge === "LEFT OUT" || v.badge === "SKIPPED" ? "out" : ""}"><td class="num">${t.number}</td><td class="title">${esc(t.title)}</td>
       <td><span class="badge ${cls(v.badge)}" data-state>${v.badge}</span>${why}</td>${KINDS.map(k => `<td class="tk">${tickBox(k, t.number, v[k])}</td>`).join("")}<td class="mono">${esc(time)}</td></tr>`;
@@ -437,11 +454,14 @@ function renderSide(inRun, views) {
       ${stageList(cur)}
       <div class="tiles three"><div class="tile"><div class="k">So far</div><div class="v mono" id="sofar">${dur(since(cur.started))}</div></div>
       <div class="tile"><div class="k">Sessions</div><div class="v mono" id="sessions">${cur.sessions || 1}</div></div>
-      <div class="tile"><div class="k">Account</div><div class="v acct" id="account">${acct ? esc(acct) : '<span class="empty">not read</span>'}</div></div></div>
+      <div class="tile"><div class="k">Account</div><div class="v acct" id="tile-account">${acct ? esc(acct) : '<span class="empty">not read</span>'}</div></div></div>
       ${tool}${checkList(cur)}</div></div>` + latestReply(replied[replied.length - 1]);
     return;
   }
-  if (!S.running && S.run && S.run.carry) { $("side").innerHTML = before + stoppedSide(S.run.carry, inRun); return; }
+  if (!S.running && S.run && S.run.carry) {
+    $("side").innerHTML = before + (S.run.carry.state === "CHROME" ? browsersSide() : "") + stoppedSide(S.run.carry, inRun);
+    return;
+  }
   const ran = inRun.filter(t => t.started || ["SKIPPED", "STOPPED"].includes(t.badge));
   const last = ran[ran.length - 1];
   if (!last) { $("side").innerHTML = before + `<div class="panel side"><h2>Last run</h2><div class="body empty">No run yet</div></div>`; return; }
@@ -480,13 +500,26 @@ function latestReply(t) {
   return `<div class="panel side"><h2>Latest reply</h2><div class="body">${body}</div></div>`;
 }
 
+// Browsers this PC has: each browser the latest check listed (another machine's never used), and this
+// PC's browsers it did not list.
+function browsersSide() {
+  const ch = S.run.chrome || {listed: []};
+  const short = id => id.slice(0, 8);
+  const rows = ch.listed.map(b => `<li data-browser="${esc(b.id)}"><span>${esc(b.name || "Browser")} <span class="mono sub">${esc(short(b.id))}</span></span>
+      <span class="badge ${b.ours ? "b-BUILT" : "b-SKIPPED"}">${b.ours ? "this PC" : "not this PC"}</span></li>`)
+    .concat((S.browsers || []).filter(id => !ch.listed.some(b => b.id === id)).map(id =>
+      `<li data-browser="${esc(id)}"><span>This PC <span class="mono sub">${esc(short(id))}</span></span><span class="badge b-CHROME">not connected</span></li>`));
+  return `<div class="panel side"><h2>Browsers this PC has</h2><div class="body"><ul class="browsers" id="browsers">${rows.join("")}</ul>
+    ${ch.t ? `<div class="sub">Checked <span class="mono">${clock(ch.t)}</span>${ch.error ? " · " + esc(ch.error) : ""}</div>` : ""}</div></div>`;
+}
+
 // Stopped: each try of the ticket it stopped at, its latest reply, and what Carry on will do.
 function stoppedSide(c, inRun) {
   const t = inRun.find(x => x.number === c.ticket);
   const tries = t && t.tries && t.tries.length ? `<ul class="tries" id="tries">${t.tries.map(x =>
     `<li data-try="${esc(x.kind)}"><span class="mono sub">${clock(x.t)}</span><span>${esc(x.kind)} <span class="badge ${cls(x.state.toUpperCase())}">${esc(x.state.toUpperCase())}</span>${x.failed && x.failed.length ? `<span class="why">${esc(x.failed.join(", "))}</span>` : ""}${x.reply ? `<details class="try-reply" data-key="${esc(t.number + "@" + x.t)}" ${openReplies.has(t.number + "@" + x.t) ? "open" : ""}><summary>Its reply</summary><pre class="reply">${esc(x.reply)}</pre></details>` : ""}</span></li>`).join("")}</ul>` : `<div class="empty">No session</div>`;
   const anyReply = t && (t.tries || []).some(x => x.reply);
-  const steps = [];
+  const steps = c.state === "CHROME" ? ["Check Chrome again: still none, it stays paused"] : [];
   if (c.recheck) {
     steps.push(`Re-check ${c.ticket}`, `Checks pass: ${c.ticket} counts as ${c.fix_started ? "fixed" : "built"}, the run goes on`);
     const sid = c.session_id ? `<span class="mono">--resume ${esc(c.session_id.slice(0, 8))}</span>` : "";

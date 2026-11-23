@@ -90,9 +90,11 @@ def state(ws, runner):
         "stages": list(stream.STAGES),
         "account": runner.login.current(),
         "usage": runner.usage,
+        "browsers": ws.get("browsers", []),
         "run": {"id": run_id, "started": run["started"], "finished": run["finished"],
                 "stopped": run["stopped"], "stopping": run["stopping"], "notices": run["notices"],
-                "carry": carry, "notes": run["notes"], "last_note": run["last_note"]} if run else None,
+                "carry": carry, "notes": run["notes"], "last_note": run["last_note"],
+                "chrome": run["chrome"]} if run else None,
         "tickets": sorted(rows.values(), key=lambda r: int(r["number"])),
     }
 

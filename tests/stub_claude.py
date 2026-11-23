@@ -1,6 +1,7 @@
 r"""A stand-in for `claude` on the sample workspace (out\sample-limit-settings.json): a made-up usage limit;
 with `--offline` (out\sample-offline-settings.json), a made-up lost connection; with `--login`
-(out\sample-login-settings.json), a made-up refused login (a 401).
+(out\sample-login-settings.json), a made-up refused login (a 401); with `--build`
+(out\sample-chrome-settings.json), no limit: it builds the ticket at once.
 
 Started fresh (`-p`), it writes a stream that hits a usage limit in a middle `result` line, with a
 `rate_limit_event` whose reset is two hours away, and exits 1; with `--offline`, an error result holding a
@@ -41,7 +42,7 @@ def main(argv):
         say({"type": "result", "subtype": "success", "is_error": True, "api_error_status": 401,
              "result": "API Error: 401 authentication_error · Please run /login", "session_id": SESSION})
         return 1
-    if "--resume" not in argv:
+    if "--resume" not in argv and "--build" not in argv:
         resets = int(time.time()) + 2 * 3600
         say({"type": "assistant", "message": {"content": [{"type": "text", "text": "Reading the ticket"}]},
              "session_id": SESSION})

@@ -3,7 +3,7 @@
 # 11: The Chrome check, and the run pauses when this PC's Chrome is missing
 
 **Category:** enhancement
-**Status:** in progress (main)
+**Status:** built (2026-11-23)
 **Blocked by:** 03, 06, 09
 **Design:** `design.md`: Chrome, The seven states (Chrome missing, Ready's Chrome tick), the header's
 Chrome status; `decisions\0004`, `0017` item 2.
@@ -20,9 +20,41 @@ Chrome status; `decisions\0004`, `0017` item 2.
 
 ## Acceptance criteria
 
-- [ ] `unittest` on made-up check replies: one of this PC's browsers, none, only another machine's.
-- [ ] With the Chrome window closed, Start with Clicks on pauses at CHROME; reopening it and Carry on
+- [x] `unittest` on made-up check replies: one of this PC's browsers, none, only another machine's.
+- [x] With the Chrome window closed, Start with Clicks on pauses at CHROME; reopening it and Carry on
       goes on. With Clicks off on every ticket, no check runs.
-- [ ] Clicked in Chrome: the Chrome banner and Carry on.
+- [x] Clicked in Chrome: the Chrome banner and Carry on.
 
 ## Comments
+
+**2026-11-23, built (main, after merging lanes a, b and c).**
+
+- Built: `deck\chrome.py`, the check as `design.md` gives it (`--model haiku`, `--output-format json`,
+  `list_connected_browsers` only), read against the settings' `browsers`. It runs before each ticket
+  with Clicks on, before the first ticket built when any ticket of the run clicks, and when a limit
+  or login wait ends because the login changed, with Clicks on. None of this PC's browsers: CHROME, a
+  Windows notice, the run stops; Carry on checks again first. The header's Chrome status (the
+  account, none, not checked, or not used) and the Browsers this PC has panel (each listed browser,
+  this PC or not; this PC's not listed). `tests\test_chrome.py`: 8 tests on made-up replies and
+  events.
+- The real check was run once against the real settings: exit 0, it listed this PC's
+  `b93d2a26...`, read as ok.
+- Clicked in Chrome on `out\sample-chrome-settings.json` (a stand-in check listing
+  `out\stub-browsers.json`, made-up ids): Start with Clicks on paused at CHROME before any session,
+  with the banner, header "none", the Browsers panel; the file then listing this PC's browser,
+  Carry on built 01. With Clicks off on 03 and the stand-in listing only another machine's browser,
+  03 built with no check (0 `chrome check` events in that run).
+- Decided without Marvin:
+  1. The pause stops the run and Carry on resumes it, so the Chrome screen has Carry on and no Stop
+     (`decisions\0032`).
+  2. A workspace with no `browsers` in its settings never checks (the sample's plain settings).
+  3. The mid-ticket check runs when a wait ends because the login changed, not on every account
+     change while a session is still working (that session goes on; design's lost-browser rule).
+- Left out: the Ready screen's "Chrome connected" tick, and the session skipping its clicks when the
+  browser is lost mid-ticket (the end-of-run click pass is ticket 14).
+- Also fixed: the Now building Account tile and the header's Logged in shared `id="account"`; the
+  tile is `tile-account`.
+- To click: `python\python.exe -B make-sample.py`, `afk-deck.bat out\sample-chrome-settings.json`,
+  tick 01 only, Start: the Chrome banner. Add
+  `{"deviceId": "11111111-aaaa-4aaa-8aaa-111111111111", "name": "Browser 1"}` to
+  `out\stub-browsers.json`, Carry on: 01 builds.

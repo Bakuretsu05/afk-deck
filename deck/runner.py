@@ -11,7 +11,7 @@ import sys
 import threading
 import time
 
-from deck import account, checks, notice, record, stream, tickets
+from deck import account, checks, chrome, notice, record, stream, tickets
 
 # Markers that make this PC's app control deny a `claude` started from inside another (exit 400, a popup).
 CLEARED = ("AI_AGENT", "__PM_AI_MONITORED", "CLAUDECODE", "CLAUDE_PID")
@@ -28,6 +28,7 @@ OFFLINE_RETRY = 600  # seconds between tries while the connection is lost
 OFFLINE_GIVE_UP = 3 * 3600  # seconds without a connection before the run stops
 LOGIN_WAIT_CHECK = 60  # seconds between looks at the login while a refused login waits
 LOGIN_WAIT = 12 * 3600  # seconds a refused login waits for a new /login before the run stops
+CHROME = "No Chrome"  # the label a session stopped for Chrome carries to its ticket
 WHY = {"limit": "a usage limit", "login": "a refused login", "offline": "a lost connection"}
 
 
@@ -465,6 +466,10 @@ class Runner:
         def work():
             record.event(run, "run carried on", ticket=plan["ticket"])
             base = self._base(run, plan)
+            clicks = ((plan["started"] or {}).get("clicks", True))
+            if plan["state"] == "CHROME" and plan["recheck"] and clicks and not self._chrome_ok(run, plan["ticket"]):
+                return self._chrome_pause(run, plan["ticket"], session_id=plan["session_id"],
+                                          seconds=plan["seconds"])
             if plan["recheck"]:
                 why = self._recheck(run, plan, base)
                 if why:
@@ -475,9 +480,12 @@ class Runner:
     def _loop(self, run, numbers, base, skipped):
         """Builds `numbers` in order; returns why the run stops, or None when all are through."""
         folder = os.path.join(self.ws["repo"], self.ws["tickets"])
+        first = True
         for nn in numbers:
             if self.stopping:
                 return STOP_WHY
+            with self.lock:  # Start's check: any ticket of the run still to come clicks
+                any_clicks = any(self.ticks.get(n, {}).get("clicks") for n in self.waiting)
             ticks = self._take(nn)
             if ticks is None:
                 continue
@@ -496,6 +504,10 @@ class Runner:
                 why = f"{nn} is blocked by {blocker}, not built ({status})"
                 record.event(run, "ticket blocked", ticket=nn, title=ticket.title, blocker=blocker, why=why)
                 return why
+            if chrome.wanted(self.ws) and (ticks["clicks"] or (first and any_clicks)):
+                if not self._chrome_ok(run, nn):
+                    return self._chrome_pause(run, nn)
+            first = False
             state, why = self._ticket(run, ticket, base, ticks)
             if why:
                 return why
@@ -567,7 +579,7 @@ class Runner:
             text = (None if adopted else carry_prompt(self.ws, ticket, carry["why"]) if sid
                     else prompt(self.ws, ticket, **ticks))
             state, why, failed, details, spent = self._try(run, ticket, base, tree, spent, text, sid, carry,
-                                                           adopted, info.get("t"))
+                                                           adopted, info.get("t"), clicks=ticks["clicks"])
             if state != "FAILED" or self.stopping:  # a Stop during the checks: Carry on gives it its fix
                 return state, why
             fix_for, carry, adopted, sid = (failed, details), None, None, None
@@ -585,14 +597,14 @@ class Runner:
         # An adopted fix's time counts from its own start: the ticket session's is already in `spent`.
         since = (carry.get("session") or {}).get("t") if adopted else None
         state, why, failed, details, spent = self._try(run, ticket, base, tree, spent, text, sid, carry, adopted,
-                                                       since, fix=True)
+                                                       since, fix=True, clicks=ticks["clicks"])
         if state == "FAILED":
             why = f"{nn} failed its checks after its fix session: {', '.join(failed)}"
             if not self.stopping:  # a second failure: Windows is told (ticket 06 sends it)
                 record.event(run, "notice due", ticket=nn, what="second failure", text=f"Stopped: {why}")
         return state, why
 
-    def _try(self, run, ticket, base, tree, spent, text, resume, carry, adopted, since=None, fix=False):
+    def _try(self, run, ticket, base, tree, spent, text, resume, carry, adopted, since=None, fix=False, clicks=False):
         """One session of a ticket, its ticket session or its fix session (`fix`), then its checks against
         `tree` (the head and uncommitted files from before its first session). Runs `text` (resuming
         session `resume` if given), or watches `adopted`, a process a program that died left running
@@ -605,12 +617,15 @@ class Runner:
         if adopted:  # the ticket's time counts from its start, before the program died
             began -= max(0.0, time.time() - wall(since))
         exit_code, s, too_long, stopped = self._sessions(run, ticket, text, resume=resume, fix=fix,
-                                                         adopted=adopted, carry=carry)
+                                                         adopted=adopted, carry=carry, clicks=clicks)
         seconds = spent + round(time.monotonic() - began)
         if self.stopping:  # Stop ended it (or it ended as Stop came): Carry on re-checks it
             record.event(run, "ticket stopped", ticket=nn, why=STOP_WHY, seconds=seconds,
                          session_id=s.session_id or resume)
             return "STOPPED", STOP_WHY, [], {}, seconds
+        if stopped and stopped[0] == CHROME:  # paused, its session kept: Carry on checks again
+            return "CHROME", self._chrome_pause(run, nn, session_id=s.session_id or resume, seconds=seconds), \
+                [], {}, seconds
         if stopped:
             label, why = stopped
             record.event(run, "ticket finished", ticket=nn, state="STOPPED", failed=[label], seconds=seconds)
@@ -665,7 +680,7 @@ class Runner:
               (f"new failing: {', '.join(new)}; " if new else "") + (out.summary or "no summary line"))
         return failed
 
-    def _sessions(self, run, ticket, text, resume=None, fix=False, adopted=None, carry=None):
+    def _sessions(self, run, ticket, text, resume=None, fix=False, adopted=None, carry=None, clicks=False):
         """Runs the ticket's session (its fix session, with `fix`; carrying on session `resume` if given;
         watching `adopted`, a session a program that died left running, instead of starting one); a usage
         limit waits for the reset or a new login, a refused login waits for a new login, a lost connection
@@ -717,11 +732,31 @@ class Runner:
                                                     f"{nn}: no new login within {hours(LOGIN_WAIT)}")
             if self.stopping:  # Stop during the wait: Carry on re-checks it
                 return exit_code, s, too_long, None
+            if why == "the login changed" and clicks and chrome.wanted(self.ws) and not self._chrome_ok(run, nn):
+                return exit_code, s, too_long, (CHROME, "")
             carry_ons += 1
             # A session that never named its id (refused before it began) starts the ticket afresh.
             resume = s.session_id or resume
             text = carry_on_prompt(self.ws, ticket, WHY[what]) if resume else fresh_prompt
             record.event(run, "session carried on", ticket=nn, session_id=resume, carry_on=carry_ons, why=why)
+
+    def _chrome_ok(self, run, nn):
+        """Runs the Chrome check before `nn` and records it; whether one of this PC's browsers is listed."""
+        record.write_text(run, "empty-stdin.txt", "")
+        got = chrome.check(self.ws, claude_exe(), session_env(), record.path(run, "empty-stdin.txt"))
+        record.event(run, "chrome check", ticket=nn, account=self.login.current(), **got)
+        return got["ok"]
+
+    def _chrome_pause(self, run, nn, **kept):
+        """Pauses the run at `nn` for Chrome (CHROME, a Windows notice); returns why it stopped."""
+        who = self.login.current()
+        why = f"no Chrome for {who or 'this account'}"
+        record.event(run, "chrome missing", ticket=nn, account=who, why=why, **kept)
+        try:
+            notice.send(run, "chrome", chrome.missing_text(who))
+        except Exception as e:  # a notice that fails is its own record, never a stop
+            record.event(run, "notice", what="chrome", ok=False, error=f"{type(e).__name__}: {e}")
+        return why
 
     def _wait_offline(self, run, nn, s):
         """Shows the lost connection and waits OFFLINE_RETRY seconds; returns why the wait ended."""

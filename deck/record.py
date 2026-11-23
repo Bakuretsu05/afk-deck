@@ -154,7 +154,7 @@ def fold(events):
     A ticket's `tries` are its sessions that ended in a stop or a finish and its re-checks, each with
     its time, state and what failed."""
     run = {"started": None, "finished": None, "stopped": None, "stopping": None, "tickets": {}, "order": [],
-           "notices": [], "notes": 0, "last_note": None}
+           "notices": [], "notes": 0, "last_note": None, "chrome": None}
     for e in events:
         kind, nn = e.get("event"), e.get("ticket")
         if kind == "run started":
@@ -177,6 +177,16 @@ def fold(events):
             run["tickets"][nn]["session_id"] = e.get("session_id")
         elif kind == "stop asked":
             run["stopping"] = e["t"]
+        elif kind == "chrome check":  # the header's Chrome status and the Browsers panel: the latest check
+            run["chrome"] = {"t": e["t"], "ok": bool(e.get("ok")), "account": e.get("account"),
+                             "listed": e.get("listed", []), "error": e.get("error")}
+        elif kind == "chrome missing":  # paused for Chrome, its work kept: Carry on checks again
+            t = run["tickets"].setdefault(nn, {})
+            t.update(state="CHROME", failed=[e.get("why", "")], finished=e["t"])
+            if e.get("seconds") is not None:
+                t["seconds"] = e["seconds"]
+            if e.get("session_id"):
+                t["session_id"] = e["session_id"]
         elif kind == "ticket stopped":
             t = run["tickets"][nn]
             t.update(state="STOPPED", failed=[e.get("why", "")], seconds=e.get("seconds"), finished=e["t"])
@@ -266,7 +276,7 @@ def _try(t, e, state, failed):
 
 
 # A run stops at one ticket: the one running or fixing (the program died), stopped, or failed.
-STOPPED_AT = ("RUNNING", "FIXING", "STOPPED", "FAILED")
+STOPPED_AT = ("RUNNING", "FIXING", "STOPPED", "FAILED", "CHROME")
 
 
 def carry_plan(events):
@@ -295,7 +305,7 @@ def carry_plan(events):
     t = ts.get(at, {})
     if at and at not in starts:  # blocked before its session: judged again at its turn
         rest.insert(0, at)
-    why = (t.get("failed") or [""])[0] if t.get("state") == "STOPPED" else ""
+    why = (t.get("failed") or [""])[0] if t.get("state") in ("STOPPED", "CHROME") else ""
     return {
         "ticket": at, "state": t.get("state"), "recheck": at in starts, "started": starts.get(at),
         "session_id": t.get("session_id"), "seconds": t.get("seconds") or 0, "failed": t.get("failed", []),
