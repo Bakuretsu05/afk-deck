@@ -3,7 +3,7 @@
 # 11: The Chrome check, and the run pauses when this PC's Chrome is missing
 
 **Category:** enhancement
-**Status:** ready-for-agent
+**Status:** in progress (main)
 **Blocked by:** 03, 06, 09
 **Design:** `design.md`: Chrome, The seven states (Chrome missing, Ready's Chrome tick), the header's
 Chrome status; `decisions\0004`, `0017` item 2.
