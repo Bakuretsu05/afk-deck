@@ -3,7 +3,7 @@
 # 15: The page follows Windows' light or dark
 
 **Category:** enhancement
-**Status:** ready-for-agent
+**Status:** built (unattended run, 2026-11-20)
 **Blocked by:** 01
 **Design:** `design.md`: The look; `decisions\0009`, `0017` item 3.
 
@@ -14,7 +14,52 @@
 
 ## Acceptance criteria
 
-- [ ] With Windows set to light, the page is light; set to dark, it is dark, without a reload.
-- [ ] Each badge pair measured at 4.5:1 or more in both themes, the numbers under Comments.
+- [x] With Windows set to light, the page is light; set to dark, it is dark, without a reload.
+- [x] Each badge pair measured at 4.5:1 or more in both themes, the numbers under Comments.
 
 ## Comments
+
+**2026-11-20, built (unattended run, lane c).**
+
+What was built: every color in `deck\page.html` is a CSS token. The dark values are `design.md`'s.
+A `prefers-color-scheme: light` block sets the same tokens to light values, so the page turns when
+Windows does, with no reload. Added: the FIXED/FIXING (`fixed`) and LIMIT/CHROME (`wait`) badge and
+run bar colors, a `button.stop` style (`bad` on `bad-bg`), the deck mark's text as a token, and
+`color-scheme: light dark`, so ticks, scrollbars and the note box turn too.
+`tests\test_look.py` reads both themes from the page and fails if a pair drops below its minimum, a
+hex color sits outside the tokens, or a dark value differs from `design.md`.
+`python\python.exe -B -m tests.test_look` prints the table. 52 tests pass.
+
+Measured contrast (dark / light; text needs 4.5, run bar segments need 3):
+
+| Pair | Dark | Light |
+| --- | --- | --- |
+| READY, WAITING (soft on tile) | 10.50 | 11.20 |
+| LEFT OUT, SKIPPED (faint on panel) | 4.89 | 5.76 |
+| RUNNING | 7.57 | 5.75 |
+| BUILT, HELD | 8.10 | 5.71 |
+| BUILT, NO REVIEW | 9.49 | 6.42 |
+| FIXED, FIXING | 7.98 | 6.70 |
+| LIMIT, CHROME | 8.67 | 5.30 |
+| FAILED, STOPPED, Stop | 6.97 | 5.50 |
+| Start button (accent-text on accent) | 6.75 | 4.76 |
+| Deck mark | 10.31 | 5.72 |
+| Lowest text: faint on tile (also the disabled button) | 4.53 | 5.09 |
+| Lowest run bar segment: faint on panel | 4.89 | 5.76 (accent 4.76) |
+
+Clicked in Chrome (this PC's browser bee0db11, sample deck on 8769). Windows is set to dark here: the
+page showed `#0E1014` with BUILT, NO REVIEW at `#A8DCC6` on `#1E2C28`. **Not clicked in light:**
+switching Windows to light is a system setting, and I won't change those. To preview the light
+values, I applied the page's own light block in the tab: the page turned `#F4F6F9` with the badge at
+`#2F5E4C`, and it read cleanly. Then I removed the preview.
+
+Decided without Marvin (unattended run):
+1. Light values: grounds `#F4F6F9` / `#FFFFFF`, text `#12151B`, each badge a dark hue on a pale tint
+   of the same hue (FIXED `#5B34B8` on `#EEE8FD`, the rest in the table above).
+2. A waiting ticket's empty run bar segment stays the `border` color, a track below 3:1. Only the
+   filled segments are measured. Raising the track would change the dark canvas.
+3. The code review ran inline, not as `/code-review`'s sub-agents: CLAUDE.md allows agents only when
+   Marvin names them.
+
+What to click: set Windows to light (Settings, Personalization, Colors, "Choose your mode") with the
+deck open. The page turns light without a reload. Set it back to dark and the page turns dark.

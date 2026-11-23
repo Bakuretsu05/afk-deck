@@ -14,6 +14,7 @@ from deck.stream import FIX_STAGES, STAGES
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RUNS = os.path.join(ROOT, "runs")
 EVENTS = "events.jsonl"
+WRITING = threading.Lock()
 
 
 def now():
@@ -50,13 +51,15 @@ WRITING = threading.Lock()  # the run's thread and its login watcher both write 
 
 
 def event(run, kind, **fields):
+    """Appends one event; True once it is written, False if every try failed."""
     line = json.dumps({"t": now(), "event": kind, **fields}, ensure_ascii=False) + "\n"
 
     def write():
         with open(path(run, EVENTS), "a", encoding="utf-8") as f:
             f.write(line)
-    with WRITING:
-        retry(write)
+        return True
+    with WRITING:  # the run's thread and the page's Note both append: one line at a time
+        return bool(retry(write))
 
 
 def write_text(run, name, text):
@@ -150,7 +153,8 @@ def fold(events):
 
     A ticket's `tries` are its sessions that ended in a stop or a finish and its re-checks, each with
     its time, state and what failed."""
-    run = {"started": None, "finished": None, "stopped": None, "stopping": None, "tickets": {}, "order": [], "notices": []}
+    run = {"started": None, "finished": None, "stopped": None, "stopping": None, "tickets": {}, "order": [],
+           "notices": [], "notes": 0, "last_note": None}
     for e in events:
         kind, nn = e.get("event"), e.get("ticket")
         if kind == "run started":
@@ -249,6 +253,9 @@ def fold(events):
             run["finished"] = e["t"]
         elif kind == "notice":
             run["notices"].append({"t": e["t"], "what": e.get("what"), "ok": bool(e.get("ok"))})
+        elif kind == "note":
+            run["notes"] += 1
+            run["last_note"] = {"t": e["t"], "ticket": nn}
     return run
 
 
@@ -303,3 +310,9 @@ def carry_plan(events):
         "ticks": {n: {"review": ts[n].get("review", True), "clicks": ts[n].get("clicks", True)} for n in rest},
         "skipped": [n for n in order if ts[n]["state"] == "SKIPPED"], "baseline": baseline,
     }
+
+
+def running_ticket(run):
+    """The folded run's ticket in its session now (its fix session, or waiting to carry it on), or None."""
+    return next((nn for nn in run["order"]
+                 if run["tickets"].get(nn, {}).get("state") in ("RUNNING", "FIXING", "LIMIT")), None)

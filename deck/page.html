@@ -13,7 +13,7 @@
   --accent: #4C9BFF; --accent-text: #0E1014; --running: #7DB8FF; --running-bg: #14243A;
   --good: #5EE0A8; --good-bg: #12352A; --soft-good: #A8DCC6; --soft-good-bg: #1E2C28; --bad: #FF8F7A; --bad-bg: #3D1A16;
   --banner-bad: #2A1512; --banner-bad-border: #5E2A22; --wait: #FFC266; --wait-bg: #3A2A10;
-  --fixed: #C9B3FF; --fixed-bg: #2A2440; --logo: #FFB547;
+  --fixed: #C9B3FF; --fixed-bg: #2A2440; --logo: #FFB547; --logo-text: #13161C;
 }
 @media (prefers-color-scheme: light) {
   :root {
@@ -22,15 +22,16 @@
     --accent: #1F6FE0; --accent-text: #FFFFFF; --running: #1458B8; --running-bg: #E3EEFD;
     --good: #0E6B45; --good-bg: #DDF5EA; --soft-good: #2F5E4C; --soft-good-bg: #E6F1EC; --bad: #A8321E; --bad-bg: #FBE4DF;
     --banner-bad: #FDF0ED; --banner-bad-border: #F0B9AE; --wait: #8A5A00; --wait-bg: #FDF1DA;
-    --fixed: #5B3FB0; --fixed-bg: #EEE8FD; --logo: #C7820A;
+    --fixed: #5B34B8; --fixed-bg: #EEE8FD; --logo: #C7820A; --logo-text: #13161C;
   }
 }
+html { color-scheme: light dark; }  /* ticks, scrollbars and the note box follow the theme too */
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body { margin: 0; background: var(--page); color: var(--text); font: 14px/1.45 Inter, system-ui, sans-serif; }
 .mono { font-family: "JetBrains Mono", Consolas, monospace; }
 header { display: flex; align-items: center; gap: 12px; padding: 14px 24px; background: var(--header); border-bottom: 1px solid var(--border); }
-.mark { width: 26px; height: 26px; border-radius: 6px; background: var(--logo); display: grid; place-items: center; color: #13161C; font: 700 13px "Space Grotesk", sans-serif; }
+.mark { width: 26px; height: 26px; border-radius: 6px; background: var(--logo); display: grid; place-items: center; color: var(--logo-text); font: 700 13px "Space Grotesk", sans-serif; }
 header h1 { margin: 0; font: 600 18px "Space Grotesk", sans-serif; }
 .ws { color: var(--muted); font-size: 13px; padding: 3px 10px; border: 1px solid var(--border); border-radius: 999px; }
 .hfacts { margin-left: auto; display: flex; align-items: center; gap: 24px; flex-wrap: wrap; }
@@ -63,7 +64,7 @@ button.stop:not(:disabled) { background: var(--bad-bg); color: var(--bad); box-s
 .seg.b-RUNNING { background: var(--running); } .seg.b-BUILT, .seg.b-HELD { background: var(--good); }
 .seg.b-BUILT-NO-REVIEW { background: var(--soft-good); }
 .seg.b-FAILED, .seg.b-STOPPED { background: var(--bad); } .seg.b-SKIPPED { background: var(--faint); }
-.seg.b-FIXED, .seg.b-FIXING { background: var(--fixed); }
+.seg.b-FIXED, .seg.b-FIXING { background: var(--fixed); } .seg.b-LIMIT, .seg.b-CHROME { background: var(--wait); }
 .stages { list-style: none; margin: 12px 0; padding: 0; font-size: 13px; }
 .stages li { display: flex; gap: 8px; padding: 4px 0; color: var(--faint); }
 .stages li.done { color: var(--soft); } .stages li.now { color: var(--fixed); font-weight: 600; }
@@ -93,6 +94,8 @@ tr.out td.num, tr.out td.title { color: var(--faint); }
 .paused { display: flex; align-items: center; gap: 8px; margin-top: 8px; color: var(--soft); font-size: 13px; }
 .b-FIXED, .b-FIXING { background: var(--fixed-bg); color: var(--fixed); }
 .tries .b-FAILED { background: transparent; box-shadow: inset 0 0 0 1px var(--banner-bad-border); }
+.b-LIMIT, .b-CHROME { background: var(--wait-bg); color: var(--wait); }
+button.stop { background: var(--bad-bg); color: var(--bad); }
 .why { display: block; margin-top: 4px; color: var(--bad); font-size: 12px; }
 .why.sub { color: var(--faint); }
 .tick { width: 44px; height: 44px; display: grid; place-items: center; cursor: pointer; margin: -10px 0; }
@@ -125,6 +128,10 @@ a.button:hover { border-color: var(--accent); }
 .acct { font-size: 13px !important; overflow-wrap: anywhere; }
 .toolline { display: flex; gap: 8px; align-items: baseline; margin: 4px 0 12px; font-size: 12px; color: var(--soft); min-width: 0; }
 .toolline .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+#side:not(:empty) + #note { margin-top: 16px; }
+#note textarea { width: 100%; resize: vertical; background: var(--tile); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; font: 14px/1.45 Inter, system-ui, sans-serif; }
+#note textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.note-row { display: flex; align-items: center; gap: 12px; margin-top: 10px; flex-wrap: wrap; }
 </style>
 </head>
 <body>
@@ -151,7 +158,12 @@ a.button:hover { border-color: var(--accent); }
       <tbody id="rows"></tbody>
     </table></div>
   </section>
-  <aside id="side"></aside>
+  <aside><div id="side"></div>
+    <div class="panel side" id="note" hidden><h2>Note</h2><div class="body">
+      <textarea id="note-text" rows="3" aria-label="Note"></textarea>
+      <div class="note-row"><button id="note-save" disabled>Save note</button>
+        <span class="sub" id="note-status"></span></div></div></div>
+  </aside>
 </main>
 <script>
 let S = null, starting = false, acting = false;
@@ -341,6 +353,7 @@ function render() {
   renderSide(inRun, views);
   document.querySelectorAll("details[data-key]").forEach(d => d.ontoggle = () =>
     d.open ? openReplies.add(d.dataset.key) : openReplies.delete(d.dataset.key));
+  renderNote();
 }
 
 // Under a ticket's badge: what it waits for now, and each kind of wait it had with the time it cost.
@@ -356,6 +369,32 @@ function waitLine(t, badge) {
   const text = [now && "now: " + now, ...past].filter(Boolean).join(" · ");
   return text ? `<span class="why sub" data-waits>${esc(text)}</span>` : "";
 }
+
+// Note: under the side panel whenever a run exists. Polls only change its count line, never the box.
+let saving = false;
+function renderNote() {
+  $("note").hidden = !S.run;
+  if (!S.run) return;
+  const n = S.run.notes || 0, last = S.run.last_note;
+  const count = `<span class="mono" id="note-count">${n}</span> note${n === 1 ? "" : "s"} this run`;
+  $("note-status").innerHTML = last
+    ? `saved with <span class="mono">${clock(last.t)}</span> and ${last.ticket ? `ticket <span class="mono">${esc(last.ticket)}</span>` : "no ticket"} · ${count}`
+    : count;
+  noteButton();
+}
+const noteButton = () => $("note-save").disabled = saving || !$("note-text").value.trim();
+$("note-text").oninput = noteButton;
+$("note-save").onclick = async () => {
+  const text = $("note-text").value.trim();
+  if (!text) return;
+  saving = true; noteButton();
+  try {
+    const r = await fetch("/api/note", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({text})});
+    if (r.ok && $("note-text").value.trim() === text) $("note-text").value = "";  // keeps what was typed while saving
+  } catch (e) {}
+  saving = false;
+  await poll();
+};
 
 async function setTick(kind, numbers, on) {
   if (!S.running) {
