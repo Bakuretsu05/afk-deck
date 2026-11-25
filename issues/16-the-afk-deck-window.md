@@ -3,7 +3,7 @@
 # 16: `/afk-deck`: the optional window that opens the page, tells the phone and restarts the program
 
 **Category:** enhancement
-**Status:** ready-for-agent
+**Status:** in progress (main)
 **Blocked by:** 10, 14
 **Design:** `design.md`: `/afk-deck`, Notifications (phone), the header's Phone status;
 `decisions\0012`, `0013`.
