@@ -139,6 +139,16 @@ a.button:hover { border-color: var(--accent); }
 #note textarea { width: 100%; resize: vertical; background: var(--tile); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; font: 14px/1.45 Inter, system-ui, sans-serif; }
 #note textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
 .note-row { display: flex; align-items: center; gap: 12px; margin-top: 10px; flex-wrap: wrap; }
+select { height: 36px; padding: 0 8px; border-radius: 8px; border: 1px solid var(--border); background: var(--tile); color: var(--text); font: 13px Inter, sans-serif; cursor: pointer; }
+select:disabled { color: var(--faint); cursor: not-allowed; }
+button.adv { height: 32px; padding: 0 12px; font-size: 12px; background: var(--tile); color: var(--soft); border: 1px solid var(--border); }
+button.adv[aria-expanded="true"] { border-color: var(--accent); }
+tr.advrow td { background: var(--tile); }
+.picks { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; font-size: 12px; color: var(--faint); }
+.picks label { display: inline-flex; gap: 8px; align-items: center; }
+.b-MODEL { background: var(--fixed-bg); color: var(--fixed); white-space: nowrap; }
+.defaults { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 0 0 12px; }
+.defaults label { display: grid; gap: 4px; font-size: 12px; color: var(--faint); }
 </style>
 </head>
 <body>
@@ -163,7 +173,7 @@ a.button:hover { border-color: var(--accent); }
         <th class="tk"><span class="colhead">Build<label class="tick" title="Build every ticket"><input type="checkbox" id="col-build" aria-label="Build every ticket"></label></span></th>
         <th class="tk"><span class="colhead">Review<label class="tick" title="Review every ticket"><input type="checkbox" id="col-review" aria-label="Review every ticket"></label></span></th>
         <th class="tk"><span class="colhead">Clicks<label class="tick" title="Click every ticket"><input type="checkbox" id="col-clicks" aria-label="Click every ticket"></label></span></th>
-        <th id="lastcol">Time</th></tr></thead>
+        <th>Model</th><th id="lastcol">Time</th></tr></thead>
       <tbody id="rows"></tbody>
     </table></div>
   </section>
@@ -180,6 +190,54 @@ let S = null, starting = false, acting = false;
 const off = {build: new Set(), review: new Set(), clicks: new Set()};
 const KINDS = ["build", "review", "clicks"];
 const openReplies = new Set();  // the tries whose reply is open, kept open through each refresh
+// A ready ticket's own model and effort before a run, sent with Start: {nn: {model, effort}}.
+const ownPicks = {};
+const openAdv = new Set();  // the rows whose Advanced pickers are open
+const modelName = id => ((S.models || []).find(m => m[0] === id) || [id, id])[1];
+// A ticket's own picks as its badge (`Sonnet 5.5 · high`), "" when it has none.
+const ownBadge = own => own && (own.model || own.effort) ? `${own.model ? modelName(own.model) : "Default"} · ${own.effort || "Default"}` : "";
+// The Advanced control of a row: its own picks, whether they can change, or null when it has none.
+function advView(t) {
+  if (S.running) {
+    if (!t.in_run) return null;
+    const waiting = ["WAITING", "LEFT OUT"].includes(t.badge);
+    if (!waiting && !t.started) return null;
+    return {own: t.own || {}, can: waiting};
+  }
+  if (t.ready) return {own: ownPicks[t.number] || {}, can: true};
+  return t.in_run && t.started ? {own: t.own || {}, can: false} : null;  // what the last run built it on, locked
+}
+const options = (list, value, withDefault) => (withDefault ? `<option value="">Default</option>` : "") +
+  list.map(([v, name]) => `<option value="${esc(v)}" ${v === value ? "selected" : ""}>${esc(name)}</option>`).join("");
+function advCell(t, a) {
+  if (!a) return "";
+  const badge = ownBadge(a.own);
+  return `${badge ? `<span class="badge b-MODEL" data-own>${esc(badge)}</span> ` : ""}<button class="adv" data-adv="${t.number}" aria-expanded="${openAdv.has(t.number)}">Advanced</button>`;
+}
+function advRow(t, a) {
+  if (!a || !openAdv.has(t.number)) return "";
+  const dis = a.can ? "" : "disabled";
+  return `<tr class="advrow" data-adv-row="${t.number}"><td></td><td colspan="7"><div class="picks">
+    <label>Model <select data-pick="model" data-n="${t.number}" ${dis} aria-label="Model ${t.number}">${options(S.models || [], a.own.model, true)}</select></label>
+    <label>Effort <select data-pick="effort" data-n="${t.number}" ${dis} aria-label="Effort ${t.number}">${options((S.efforts || []).map(e => [e, e]), a.own.effort, true)}</select></label>
+    ${a.can ? "" : `<span>locked: started</span>`}</div></td></tr>`;
+}
+async function setOwn(n, pick, value) {
+  if (document.activeElement) document.activeElement.blur();  // lets the poll render again
+  if (!S.running) {
+    const o = ownPicks[n] = ownPicks[n] || {};
+    if (value) o[pick] = value; else delete o[pick];
+    render();
+    return;
+  }
+  await fetch("/api/own", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({ticket: n, pick, value: value || null})});
+  await poll();
+}
+async function setDefault(pick, value) {
+  if (document.activeElement) document.activeElement.blur();  // lets the poll render again
+  await fetch("/api/model", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({[pick]: value})});
+  await poll();
+}
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
 const cls = badge => "b-" + badge.replace(/[^A-Z]+/g, "-");
@@ -392,10 +450,20 @@ function render() {
     const why = (["FAILED", "SKIPPED", "STOPPED", "CHROME"].includes(v.badge) && t.failed && t.failed.length
       ? `<span class="why${v.badge === "SKIPPED" ? " sub" : ""}">${esc(t.failed.join(", "))}</span>` : "") + waitLine(t, v.badge);
     return `<tr data-ticket="${t.number}" class="${v.badge === "LEFT OUT" || v.badge === "SKIPPED" ? "out" : ""}"><td class="num">${t.number}</td><td class="title">${esc(t.title)}</td>
-      <td><span class="badge ${cls(v.badge)}" data-state>${v.badge}</span>${why}</td>${KINDS.map(k => `<td class="tk">${tickBox(k, t.number, v[k])}</td>`).join("")}<td class="mono">${esc(time)}</td></tr>`;
-  }).join("") || `<tr><td colspan="7" class="empty">No ready tickets</td></tr>`;
+      <td><span class="badge ${cls(v.badge)}" data-state>${v.badge}</span>${why}</td>${KINDS.map(k => `<td class="tk">${tickBox(k, t.number, v[k])}</td>`).join("")}<td>${advCell(t, advView(t))}</td><td class="mono">${esc(time)}</td></tr>${advRow(t, advView(t))}`;
+  }).join("") || `<tr><td colspan="8" class="empty">No ready tickets</td></tr>`;
   document.querySelectorAll("input[data-n]").forEach(i => i.onchange = () => setTick(i.dataset.kind, [i.dataset.n], i.checked));
+  document.querySelectorAll("button[data-adv]").forEach(b => b.onclick = () => {
+    const n = b.dataset.adv;
+    openAdv.has(n) ? openAdv.delete(n) : openAdv.add(n);
+    render();
+  });
+  document.querySelectorAll("select[data-pick][data-n]").forEach(s => s.onchange = () => setOwn(s.dataset.n, s.dataset.pick, s.value));
   renderSide(inRun, views);
+  for (const pick of ["model", "effort"]) {  // This run's default pickers write the settings entry
+    const s = $("default-" + pick);
+    if (s) s.onchange = () => setDefault(pick, s.value);
+  }
   document.querySelectorAll("details[data-key]").forEach(d => d.ontoggle = () =>
     d.open ? openReplies.add(d.dataset.key) : openReplies.delete(d.dataset.key));
   renderNote();
@@ -459,6 +527,8 @@ function thisRun(views) {
     <div class="tiles three"><div class="tile"><div class="k">To build</div><div class="v mono" id="n-build">${ticked.length}</div></div>
     <div class="tile"><div class="k">Reviewed</div><div class="v mono" id="n-review">${count("review")}</div></div>
     <div class="tile"><div class="k">Clicked</div><div class="v mono" id="n-clicks">${count("clicks")}</div></div></div>
+    <div class="defaults"><label>Default model <select id="default-model" data-pick="model">${options(S.models || [], S.model.model, false)}</select></label>
+    <label>Default effort <select id="default-effort" data-pick="effort">${options((S.efforts || []).map(e => [e, e]), S.model.effort, false)}</select></label></div>
     <dl class="facts"><dt>Order</dt><dd class="mono" id="order">${ticked.length ? ticked.map(t => t.number).join(" → ") : "none"}</dd>
     <dt>Rules</dt><dd>${esc(S.rules)}</dd>
     <dt>Check</dt><dd class="mono">${esc(S.check)}</dd>
@@ -478,7 +548,8 @@ function renderSide(inRun, views) {
       Paused${at ? " at " + esc(at) : ""}${cur.limit && WAIT[cur.limit.what] ? " · " + WAIT[cur.limit.what] : ""} · work saved, session kept</div>` : "";
     const acct = cur.account || S.account;
     $("side").innerHTML = `<div class="panel side"><h2>Now building</h2><div class="body">
-      <div class="big"><span class="mono">${cur.number}</span> ${esc(cur.title)}</div>${paused}
+      <div class="big"><span class="mono">${cur.number}</span> ${esc(cur.title)}</div>
+      ${cur.model ? `<div class="paused"><span class="badge b-MODEL" id="now-model">${esc(modelName(cur.model))} · ${esc(cur.effort || "")}</span></div>` : ""}${paused}
       ${stageList(cur)}
       <div class="tiles three"><div class="tile"><div class="k">So far</div><div class="v mono" id="sofar">${dur(since(cur.started))}</div></div>
       <div class="tile"><div class="k">Sessions</div><div class="v mono" id="sessions">${cur.sessions || 1}</div></div>
@@ -614,15 +685,20 @@ async function start() {
   const numbers = S.tickets.filter(t => t.ready && !off.build.has(t.number)).map(t => t.number);
   if (!numbers.length) return;
   starting = true; render();
-  const body = {tickets: numbers, review_off: numbers.filter(n => off.review.has(n)), clicks_off: numbers.filter(n => off.clicks.has(n))};
+  const own = Object.fromEntries(numbers.filter(n => ownBadge(ownPicks[n])).map(n => [n, ownPicks[n]]));
+  const body = {tickets: numbers, review_off: numbers.filter(n => off.review.has(n)), clicks_off: numbers.filter(n => off.clicks.has(n)), own};
   const r = await fetch("/api/start", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
   starting = false;
-  if (r.ok) KINDS.forEach(k => off[k].clear());
+  if (r.ok) { KINDS.forEach(k => off[k].clear()); Object.keys(ownPicks).forEach(n => delete ownPicks[n]); }
   await poll();
 }
 
 async function poll() {
-  try { S = await (await fetch("/api/state")).json(); render(); } catch (e) {}
+  try {
+    S = await (await fetch("/api/state")).json();
+    // A picker being chosen from is not rebuilt under the pointer; its change renders.
+    if (!(document.activeElement && document.activeElement.tagName === "SELECT")) render();
+  } catch (e) {}
 }
 poll();
 setInterval(poll, 2000);

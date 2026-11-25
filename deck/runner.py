@@ -63,6 +63,29 @@ REVIEW_OFF = "Review is off for this ticket: no /code-review; the Status says `b
 CLICKS_OFF = "Clicks are off for this ticket: no browser; write `not clicked (switched off)` under Comments"
 TICKS = ("build", "review", "clicks")
 STOP_WHY = "Stop clicked"
+# The models a ticket's sessions may run on, with the page's names, and the efforts.
+MODELS = {"claude-opus-5-5": "Opus 5.5", "claude-sonnet-5-5": "Sonnet 5.5", "claude-haiku-5-5": "Haiku 5.5",
+          "claude-fable-5-2": "Fable 5.2"}
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+DEFAULT_MODEL = {"model": "claude-opus-5-5", "effort": "medium"}  # the settings entry's `model` when missing
+PICKS = ("model", "effort")
+
+
+def valid_pick(which, value):
+    """Whether `value` is one of the models (which "model") or efforts (which "effort")."""
+    return (which == "model" and value in MODELS) or (which == "effort" and value in EFFORTS)
+
+
+def default_model(ws):
+    """The settings entry's default model and effort, each DEFAULT_MODEL's when missing or not known."""
+    got = ws.get("model") if isinstance(ws.get("model"), dict) else {}
+    return {k: got[k] if valid_pick(k, got.get(k)) else DEFAULT_MODEL[k] for k in PICKS}
+
+
+def chosen(default, own):
+    """The model and effort a ticket's sessions run on: its own pick of each, else the run's default."""
+    own = own or {}
+    return {k: own[k] if valid_pick(k, own.get(k)) else default[k] for k in PICKS}
 
 
 def prompt(ws, ticket, review=True, clicks=True):
@@ -128,15 +151,19 @@ def fix_prompt(ws, ticket, failed, details, check_output, reply, review=True, cl
 
 
 def stopped_ticket(plan):
-    """The ticket a run stopped at, as its last start recorded it, and the ticks it was started with."""
+    """The ticket a run stopped at, as its last start recorded it, and the ticks, model and effort it was
+    started with (a run recorded before them: the run's default)."""
     info = plan["started"]
+    use = chosen(plan.get("model") or DEFAULT_MODEL, {k: info.get(k) for k in PICKS})
     return (tickets.Ticket(plan["ticket"], info["file"], info.get("title", ""), info.get("status", "")),
-            {"review": info.get("review", True), "clicks": info.get("clicks", True)})
+            {"review": info.get("review", True), "clicks": info.get("clicks", True), **use})
 
 
-def session_command(text, resume=None):
+def session_command(text, resume=None, model=None):
+    """A session's command: `model` ({"model", "effort"}, DEFAULT_MODEL if None) gives its --model and --effort."""
+    model = model or DEFAULT_MODEL
     return ([claude_exe(), "-p", text] + (["--resume", resume] if resume else [])
-            + ["--permission-mode", "dontAsk", "--settings", SESSION_SETTINGS, "--chrome",
+            + ["--model", model["model"], "--effort", model["effort"], "--permission-mode", "dontAsk", "--settings", SESSION_SETTINGS, "--chrome",
                "--output-format", "stream-json", "--verbose"])
 
 
@@ -272,6 +299,8 @@ class Runner:
         self.waiting = set()  # this run's tickets not started yet, ticked on
         self.left_out = set()  # this run's tickets ticked off before they started
         self.ticks = {}  # a not yet started ticket's Review and Clicks ticks: {nn: {"review": bool, "clicks": bool}}
+        self.own = {}  # a not yet started ticket's own model and effort, those it picked: {nn: {"model": id}}
+        self.default = dict(DEFAULT_MODEL)  # the run's default model and effort, read at Start
         self.proc = None  # the running session's process, None between sessions
         self.stopping = False  # Stop was clicked: nothing more starts
         self.live = None  # the running session's ticket and latest tool line: {"ticket": nn, "tool": {...}}
@@ -314,13 +343,18 @@ class Runner:
     def busy(self):
         return self.run is not None
 
-    def start(self, numbers, review_off=(), clicks_off=()):
+    def start(self, numbers, review_off=(), clicks_off=(), own=None):
+        """Starts a run of `numbers`; `own`: a ticket's own model and effort, {nn: {"model", "effort"}},
+        each left out for the run's default (the settings entry's, read now)."""
         with self.lock:
             if self.run:
                 return None
             self.run = record.new_run()
             self.waiting, self.left_out = set(numbers), set()
             self.ticks = {n: {"review": n not in review_off, "clicks": n not in clicks_off} for n in numbers}
+            picked = {n: {k: v for k, v in ((own or {}).get(n) or {}).items() if valid_pick(k, v)} for n in numbers}
+            self.own = {n: o for n, o in picked.items() if o}
+            self.default = default_model(self.ws)
         order = tickets.run_order(numbers)
         threading.Thread(target=self._run, args=(self.run, order, [n for n in order if n in review_off],
                                                  [n for n in order if n in clicks_off]), daemon=True).start()
@@ -381,6 +415,8 @@ class Runner:
         self.left_out = set(plan["left_out"])
         self.waiting = set(plan["rest"]) - self.left_out
         self.ticks = {n: dict(plan["ticks"][n]) for n in plan["rest"]}
+        self.own = {n: dict(plan["own"][n]) for n in plan["rest"] if plan.get("own", {}).get(n)}
+        self.default = dict(plan.get("model") or DEFAULT_MODEL)
 
     def set_tick(self, nn, which, on):
         """A waiting ticket's Build, Review or Clicks tick during the run; False once it has started, when
@@ -398,15 +434,31 @@ class Runner:
             record.event(self.run, "tick", ticket=nn, tick=which, on=on)
             return True
 
+    def set_own(self, nn, which, value):
+        """A waiting ticket's own model or effort (`value` None: back to the default) during the run; False
+        once it has started, when it is not in the run, or for a model or effort not known."""
+        with self.lock:
+            if (not self.run or which not in PICKS or nn not in self.waiting | self.left_out
+                    or (value is not None and not valid_pick(which, value))):
+                return False
+            own = self.own.setdefault(nn, {})
+            if value is None:
+                own.pop(which, None)
+            else:
+                own[which] = value
+            record.event(self.run, "own pick", ticket=nn, pick=which, value=value)
+            return True
+
     def _take(self, nn):
-        """Takes a ticket off the waiting list as its turn comes: its Review and Clicks ticks, now locked,
-        or None if it was left out."""
+        """Takes a ticket off the waiting list as its turn comes: its Review and Clicks ticks and the model
+        and effort it runs on (its own, else the run's default), now locked, or None if it was left out."""
         with self.lock:
             if nn in self.left_out:
                 self.left_out.discard(nn)
                 return None
             self.waiting.discard(nn)
-            return self.ticks.pop(nn, {"review": True, "clicks": True})
+            return {**self.ticks.pop(nn, {"review": True, "clicks": True}),
+                    **chosen(self.default, self.own.pop(nn, None))}
 
     def _drive(self, run, work):
         """Runs `work` (which returns why the run stops, or None when it is done) on this thread."""
@@ -428,7 +480,7 @@ class Runner:
             keep_awake(False)
             with self.lock:
                 self.run, self.proc, self.stopping = None, None, False
-                self.waiting, self.left_out, self.ticks, self.live = set(), set(), {}, None
+                self.waiting, self.left_out, self.ticks, self.live, self.own = set(), set(), {}, None, {}
         if finished:  # outside the run's try: a notice that fails is its own record, never a stop
             try:
                 notice.send(run, "finish", notice.finish_text(record.fold(record.read_events(run))))
@@ -445,7 +497,8 @@ class Runner:
     def _run(self, run, numbers, review_off=(), clicks_off=()):
         def work():
             record.event(run, "run started", workspace=self.ws["name"], tickets=numbers,
-                         review_off=list(review_off), clicks_off=list(clicks_off))
+                         review_off=list(review_off), clicks_off=list(clicks_off), model=self.default,
+                         own={n: dict(o) for n, o in self.own.items()})
             self.note_account(run)
             return self._loop(run, numbers, self._baseline(run), set())
         self._drive(run, work)
@@ -564,6 +617,7 @@ class Runner:
         died, watched from where its stream started instead of starting one. `fix_for`: (the checks that
         failed, what each saw) of a ticket whose fix session is still to start."""
         repo, nn = self.ws["repo"], ticket.number
+        ticks = {**ticks, **chosen(self.default, ticks)}  # its model and effort, the run's default if none given
         if carry:
             info, sid, spent = carry["started"], carry["session_id"], carry["seconds"]
             old_head, dirty_before = info["head"], set(info.get("dirty_before", []))
@@ -576,12 +630,14 @@ class Runner:
             if not adopted:
                 record.event(run, "ticket started", ticket=nn, title=ticket.title, file=ticket.file,
                              status=ticket.status, head=old_head, dirty_before=sorted(dirty_before),
-                             review=ticks["review"], clicks=ticks["clicks"], carried_on=bool(carry),
+                             review=ticks["review"], clicks=ticks["clicks"], model=ticks["model"],
+                             effort=ticks["effort"], carried_on=bool(carry),
                              **({"session_id": sid} if sid else {}))
             text = (None if adopted else carry_prompt(self.ws, ticket, carry["why"]) if sid
-                    else prompt(self.ws, ticket, **ticks))
+                    else prompt(self.ws, ticket, review=ticks["review"], clicks=ticks["clicks"]))
             state, why, failed, details, spent = self._try(run, ticket, base, tree, spent, text, sid, carry,
-                                                           adopted, info.get("t"), clicks=ticks["clicks"])
+                                                           adopted, info.get("t"), clicks=ticks["clicks"],
+                                                           model=ticks)
             if state != "FAILED" or self.stopping:  # a Stop during the checks: Carry on gives it its fix
                 return state, why
             fix_for, carry, adopted, sid = (failed, details), None, None, None
@@ -595,18 +651,20 @@ class Runner:
                          carried_on=True, **({"session_id": sid} if sid else {}))
         text = (None if adopted else carry_prompt(self.ws, ticket, carry["why"]) if sid else
                 fix_prompt(self.ws, ticket, fix["failed"], fix.get("details") or {},
-                           record.read_text(run, f"{nn}-check.txt"), record.read_text(run, f"{nn}-reply.md"), **ticks))
+                           record.read_text(run, f"{nn}-check.txt"), record.read_text(run, f"{nn}-reply.md"),
+                           review=ticks["review"], clicks=ticks["clicks"]))
         # An adopted fix's time counts from its own start: the ticket session's is already in `spent`.
         since = (carry.get("session") or {}).get("t") if adopted else None
         state, why, failed, details, spent = self._try(run, ticket, base, tree, spent, text, sid, carry, adopted,
-                                                       since, fix=True, clicks=ticks["clicks"])
+                                                       since, fix=True, clicks=ticks["clicks"], model=ticks)
         if state == "FAILED":
             why = f"{nn} failed its checks after its fix session: {', '.join(failed)}"
             if not self.stopping:  # a second failure: Windows is told (ticket 06 sends it)
                 record.event(run, "notice due", ticket=nn, what="second failure", text=f"Stopped: {why}")
         return state, why
 
-    def _try(self, run, ticket, base, tree, spent, text, resume, carry, adopted, since=None, fix=False, clicks=False):
+    def _try(self, run, ticket, base, tree, spent, text, resume, carry, adopted, since=None, fix=False, clicks=False,
+             model=None):
         """One session of a ticket, its ticket session or its fix session (`fix`), then its checks against
         `tree` (the head and uncommitted files from before its first session). Runs `text` (resuming
         session `resume` if given), or watches `adopted`, a process a program that died left running
@@ -619,7 +677,7 @@ class Runner:
         if adopted:  # the ticket's time counts from its start, before the program died
             began -= max(0.0, time.time() - wall(since))
         exit_code, s, too_long, stopped = self._sessions(run, ticket, text, resume=resume, fix=fix,
-                                                         adopted=adopted, carry=carry, clicks=clicks)
+                                                         adopted=adopted, carry=carry, clicks=clicks, model=model)
         seconds = spent + round(time.monotonic() - began)
         if self.stopping:  # Stop ended it (or it ended as Stop came): Carry on re-checks it
             record.event(run, "ticket stopped", ticket=nn, why=STOP_WHY, seconds=seconds,
@@ -682,7 +740,8 @@ class Runner:
               (f"new failing: {', '.join(new)}; " if new else "") + (out.summary or "no summary line"))
         return failed
 
-    def _sessions(self, run, ticket, text, resume=None, fix=False, adopted=None, carry=None, clicks=False):
+    def _sessions(self, run, ticket, text, resume=None, fix=False, adopted=None, carry=None, clicks=False,
+                  model=None):
         """Runs the ticket's session (its fix session, with `fix`; carrying on session `resume` if given;
         watching `adopted`, a session a program that died left running, instead of starting one); a usage
         limit waits for the reset or a new login, a refused login waits for a new login, a lost connection
@@ -699,7 +758,7 @@ class Runner:
                 adopted = None
             else:
                 exit_code, s, too_long = self._session(run, ticket, text, resume=resume, n=carry_ons + 1,
-                                                       budget=max(1.0, TOO_LONG - worked),
+                                                       budget=max(1.0, TOO_LONG - worked), model=model,
                                                        **({"fix": True} if fix else {}))
             lasted = time.monotonic() - began
             worked += lasted
@@ -857,11 +916,12 @@ class Runner:
         while not self.stopping and time.monotonic() < end:
             time.sleep(min(1.0, max(0.0, end - time.monotonic())))
 
-    def _session(self, run, ticket, text, resume=None, fix=False, n=1, budget=TOO_LONG, cwd=None):
+    def _session(self, run, ticket, text, resume=None, fix=False, n=1, budget=TOO_LONG, cwd=None, model=None):
         """Runs the ticket's session (its fix session, with `fix`) on the prompt `text` (carrying on
         session `resume` if given; `n` counts its carry-ons, `budget` is the seconds its ticket has left
-        before it ran too long); returns its exit code, its stream and whether it ran too long."""
-        command = session_command(text, resume)
+        before it ran too long; `model` its model and effort, the run's default if None); returns its exit
+        code, its stream and whether it ran too long."""
+        command = session_command(text, resume, {k: (model or self.default)[k] for k in PICKS})
         if self.ws.get("claude"):  # a stand-in for claude (the sample's limit and offline runs)
             command = [*self.ws["claude"], *command[1:]]
         p, started = self._start(run, ticket.number, command, text, resume, fix=fix, **({"cwd": cwd} if cwd else {}))

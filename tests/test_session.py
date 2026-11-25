@@ -50,11 +50,11 @@ class Ticks(unittest.TestCase):
 
     def test_a_waiting_tickets_clicks_tick_reaches_its_turn(self):
         self.assertTrue(self.r.set_tick("03", "clicks", False))
-        self.assertEqual(self.r._take("03"), {"review": False, "clicks": False})
+        self.assertEqual(self.r._take("03"), {"review": False, "clicks": False, **runner.DEFAULT_MODEL})
         self.events.assert_called_with("run-x", "tick", ticket="03", tick="clicks", on=False)
 
     def test_a_started_tickets_ticks_are_locked(self):
-        self.assertEqual(self.r._take("01"), {"review": True, "clicks": True})
+        self.assertEqual(self.r._take("01"), {"review": True, "clicks": True, **runner.DEFAULT_MODEL})
         self.assertFalse(self.r.set_tick("01", "review", False))
         self.assertFalse(self.r.set_tick("01", "build", False))
 

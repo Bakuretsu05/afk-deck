@@ -159,7 +159,7 @@ def fold(events):
     its time, state and what failed."""
     run = {"started": None, "finished": None, "stopped": None, "stopping": None, "tickets": {}, "order": [],
            "notices": [], "notes": 0, "last_note": None, "chrome": None,
-           "ending": None, "click_pass": None, "summary": None}
+           "ending": None, "click_pass": None, "summary": None, "model": None}
     for e in events:
         kind, nn = e.get("event"), e.get("ticket")
         if nn is not None and nn not in run["tickets"] and kind not in MAKES_TICKET:
@@ -167,8 +167,11 @@ def fold(events):
         if kind == "run started":
             run["started"] = e["t"]
             review_off, clicks_off = set(e.get("review_off", [])), set(e.get("clicks_off", []))
+            run["model"] = e.get("model")  # the run's default model and effort (none before ticket 17)
+            own = e.get("own") or {}
             for n in e.get("tickets", []):
-                run["tickets"][n] = {"state": "WAITING", "review": n not in review_off, "clicks": n not in clicks_off}
+                run["tickets"][n] = {"state": "WAITING", "review": n not in review_off, "clicks": n not in clicks_off,
+                                     "own": dict(own.get(n) or {})}
                 run["order"].append(n)
         elif kind == "ticket started":
             t = run["tickets"].setdefault(nn, {"review": True, "clicks": True})
@@ -177,7 +180,7 @@ def fold(events):
             if not e.get("carried_on"):  # a ticket carried on keeps its stages and sessions
                 t.update(stages=[], sessions=0)
             t.setdefault("tries", [])
-            for k in ("review", "clicks", "session_id"):  # the ticks it was started with, locked from here
+            for k in ("review", "clicks", "session_id", "model", "effort"):  # what it was started with, locked from here
                 if k in e:
                     t[k] = e[k]
         elif kind == "session id":
@@ -238,6 +241,14 @@ def fold(events):
                     t["state"] = "WAITING" if e.get("on") else "LEFT OUT"
                 elif which in ("review", "clicks"):
                     t[which] = bool(e.get("on"))
+        elif kind == "own pick":  # a waiting ticket's own model or effort (None: the default again)
+            t = run["tickets"].get(nn)
+            if t and t["state"] in ("WAITING", "LEFT OUT") and e.get("pick") in ("model", "effort"):
+                own = t.setdefault("own", {})
+                if e.get("value") is None:
+                    own.pop(e["pick"], None)
+                else:
+                    own[e["pick"]] = e["value"]
         elif kind in ("ticket skipped", "ticket blocked"):
             run["tickets"].setdefault(nn, {}).update(
                 state="SKIPPED" if kind == "ticket skipped" else "STOPPED",
@@ -335,6 +346,7 @@ def carry_plan(events):
                        else (run["stopped"] or {}).get("why", "")),
         "rest": rest, "left_out": [n for n in rest if ts[n]["state"] == "LEFT OUT"],
         "ticks": {n: {"review": ts[n].get("review", True), "clicks": ts[n].get("clicks", True)} for n in rest},
+        "own": {n: dict(ts[n].get("own") or {}) for n in rest}, "model": run["model"],
         "skipped": [n for n in order if ts[n]["state"] == "SKIPPED"], "baseline": baseline,
     }
 

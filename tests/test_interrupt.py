@@ -117,7 +117,7 @@ class Waits(unittest.TestCase):
         self.calls = []
 
     def sessions(self, outcomes, session_id="sess-1"):
-        def fake(run, ticket, text, resume=None, n=1, budget=None):
+        def fake(run, ticket, text, resume=None, n=1, budget=None, **kw):
             self.calls.append((text, resume))
             s = stream.Stream(session_id=session_id)
             what = outcomes.pop(0)
@@ -140,7 +140,7 @@ class Waits(unittest.TestCase):
         self.addCleanup(t.cancel)
 
     def test_a_passing_error_in_a_clean_session_does_not_wait(self):
-        def fake(run, ticket, text, resume=None, n=1, budget=None):
+        def fake(run, ticket, text, resume=None, n=1, budget=None, **kw):
             self.calls.append(text)
             return 0, stream.Stream(session_id="sess-1", offline="read ECONNRESET", reply="Built."), False
         self.r._session = fake
@@ -177,7 +177,7 @@ class Waits(unittest.TestCase):
         clock = itertools.count(0, 3600)
         outcomes = ["offline"] * 4 + ["done"]
 
-        def fake(run, ticket, text, resume=None, n=1, budget=None):
+        def fake(run, ticket, text, resume=None, n=1, budget=None, **kw):
             self.calls.append(text)
             time.sleep(0.02)  # each session works longer than a retry: its connection came back
             s = stream.Stream(session_id="sess-1")

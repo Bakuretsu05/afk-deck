@@ -44,7 +44,7 @@ def main():
 
     from deck.app import make_app
     print(f"{record.now()} AFK Deck on http://127.0.0.1:{port}, workspace {ws['name']}, settings {settings}")
-    make_app(ws).run(host="127.0.0.1", port=port, threaded=True)
+    make_app(ws, settings).run(host="127.0.0.1", port=port, threaded=True)
 
 
 if __name__ == "__main__":

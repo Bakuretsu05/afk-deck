@@ -2,11 +2,12 @@
 latest tool line), Start, Stop, Carry on, a waiting ticket's ticks, a ticket's whole reply (Open in full),
 a note, and the `/afk-deck` window's look."""
 import html
+import json
 import os
 
 from flask import Flask, abort, jsonify, request, send_from_directory
 
-from deck import record, stream, tickets
+from deck import record, runner as runner_mod, stream, tickets
 from deck.window import Window
 from deck.runner import Runner
 
@@ -48,6 +49,29 @@ h1{{font:600 18px "Space Grotesk",sans-serif;margin:0 0 16px}}
 pre{{white-space:pre-wrap;background:#1C212A;border-radius:8px;padding:16px;margin:0;color:#C9D1DD;font-size:13px}}
 @media (prefers-color-scheme: light){{body{{background:#F4F6F9;color:#12151B}}pre{{background:#EEF1F5;color:#2C3340}}}}</style>
 </head><body><h1>{title}</h1><pre id="summary">{html.escape(text)}</pre></body></html>"""
+
+
+def save_default(settings, ws, model):
+    """Writes the default model and effort to the settings entry of `ws` (the file `settings`) and to `ws`,
+    so the next run starts from it."""
+    with open(settings, encoding="utf-8") as f:
+        data = json.load(f)
+    entry = next(w for w in data["workspaces"] if w.get("name") == ws["name"])
+    entry["model"] = dict(model)
+    tmp = settings + ".tmp"
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(data, f, indent=2)
+        f.write("\n")
+    os.replace(tmp, settings)
+    ws["model"] = dict(model)
+
+
+def own_badge(own):
+    """A ticket's own model and effort as its badge (`Sonnet 5.5 · high`), "Default" for one not picked;
+    None when it has neither."""
+    if not own:
+        return None
+    return " · ".join([runner_mod.MODELS.get(own.get("model"), "Default"), own.get("effort") or "Default"])
 
 
 def state(ws, runner):
@@ -94,6 +118,8 @@ def state(ws, runner):
                         "tool": live["tool"] if live and live["ticket"] == nn else None,
                         "limit": t.get("limit") if badge == "LIMIT" else None, "waits": t.get("waits", []),
                         "tries": tries, "fix": fix, "session_id": t.get("session_id"),
+                        "own": t.get("own") or {}, "own_badge": own_badge(t.get("own")),
+                        "model": t.get("model"), "effort": t.get("effort"),
                         "in_run": True, "ready": False}
     for t in all_tickets.values():
         if t.number in rows:  # in the last run: keeps its badge, and can be ticked again while still ready
@@ -115,13 +141,19 @@ def state(ws, runner):
                 "stopped": run["stopped"], "stopping": run["stopping"], "notices": run["notices"],
                 "carry": carry, "notes": run["notes"], "last_note": run["last_note"],
                 "chrome": run["chrome"], "ending": run["ending"], "click_pass": run["click_pass"],
-                "summary": run["summary"] and dict(run["summary"], preview=(text("summary.md") or "")[:SUMMARY_PREVIEW])}
+                "summary": run["summary"] and dict(run["summary"], preview=(text("summary.md") or "")[:SUMMARY_PREVIEW]),
+                "model": run["model"]}
         if run else None,
         "tickets": sorted(rows.values(), key=lambda r: int(r["number"])),
+        "model": runner_mod.default_model(ws),  # the settings entry's default: the next run starts from it
+        "models": [[k, v] for k, v in runner_mod.MODELS.items()],
+        "efforts": list(runner_mod.EFFORTS),
     }
 
 
-def make_app(ws):
+def make_app(ws, settings=None):
+    """The page's app for the settings entry `ws`, read from the file `settings` (where the default model
+    and effort are written; none: they are kept in `ws` only)."""
     app = Flask(__name__)
     runner = Runner(ws)
     runner.recover()  # after a crash or a restart: adopts a session still running, or shows the run stopped
@@ -165,11 +197,15 @@ def make_app(ws):
         numbers = body.get("tickets") or []
         ready = {t.number for t in tickets.list_tickets(os.path.join(ws["repo"], ws["tickets"])) if t.ready}
         review_off, clicks_off = body.get("review_off") or [], body.get("clicks_off") or []
+        own = body.get("own") or {}
         lists = (numbers, review_off, clicks_off)
         if (not numbers or not all(isinstance(x, list) and all(isinstance(n, str) for n in x) for x in lists)
                 or not set(numbers) <= ready):
             return jsonify(error="tick ready tickets only"), 400
-        run = runner.start(numbers, review_off=set(review_off), clicks_off=set(clicks_off))
+        if not isinstance(own, dict) or not all(
+                isinstance(o, dict) and all(runner_mod.valid_pick(k, v) for k, v in o.items()) for o in own.values()):
+            return jsonify(error="pick a listed model and effort"), 400
+        run = runner.start(numbers, review_off=set(review_off), clicks_off=set(clicks_off), own=own)
         if not run:
             return jsonify(error="a run is going"), 409
         return jsonify(run=run), 202
@@ -193,6 +229,28 @@ def make_app(ws):
         body = request.get_json(silent=True) or {}
         if not runner.set_tick(str(body.get("ticket")), str(body.get("tick")), bool(body.get("on"))):
             return jsonify(error="only a waiting ticket's tick can change"), 409
+        return jsonify(ok=True)
+
+    @app.post("/api/model")
+    def api_model():
+        """The default model and effort, written to the settings entry: the next run starts from it."""
+        body = request.get_json(silent=True) or {}
+        model = {**runner_mod.default_model(ws), **{k: body[k] for k in runner_mod.PICKS if k in body}}
+        if not all(runner_mod.valid_pick(k, model[k]) for k in runner_mod.PICKS):
+            return jsonify(error="pick a listed model and effort"), 400
+        if settings:
+            save_default(settings, ws, model)
+        else:
+            ws["model"] = model
+        return jsonify(model=model)
+
+    @app.post("/api/own")
+    def api_own():
+        """A waiting ticket's own model or effort during a run (value null: back to the default)."""
+        body = request.get_json(silent=True) or {}
+        value = body.get("value")
+        if not runner.set_own(str(body.get("ticket")), str(body.get("pick")), value if isinstance(value, str) else None):
+            return jsonify(error="only a waiting ticket's model and effort can change"), 409
         return jsonify(ok=True)
 
     @app.post("/api/note")

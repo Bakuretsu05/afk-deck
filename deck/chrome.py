@@ -41,9 +41,9 @@ def read_reply(text, browsers):
 
 
 def check(ws, exe, env, empty):
-    """Runs the check (the settings' `chrome_check` stand-in, if any) with stdin from the empty file
-    `empty`; its answer as read_reply's."""
-    cmd = ws.get("chrome_check") or command(exe)
+    """Runs the check (the settings' `chrome_check` stand-in, if any, given the check's own arguments) with
+    stdin from the empty file `empty`; its answer as read_reply's."""
+    cmd = [*ws["chrome_check"], *command(exe)[1:]] if ws.get("chrome_check") else command(exe)
     try:
         with open(empty, "rb") as stdin:
             p = subprocess.run(cmd, cwd=ws["repo"], env=env, capture_output=True, text=True, encoding="utf-8",

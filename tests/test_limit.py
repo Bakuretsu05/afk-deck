@@ -129,7 +129,7 @@ class CarryOn(unittest.TestCase):
 
     def sessions(self, outcomes):
         """`_session` replaced: each call takes the next outcome, 'limit' or 'done'."""
-        def fake(run, ticket, text, resume=None, n=1, budget=None):
+        def fake(run, ticket, text, resume=None, n=1, budget=None, **kw):
             self.calls.append((text, resume))
             s = stream.Stream(session_id="sess-1")
             if outcomes.pop(0) == "limit":
@@ -197,7 +197,7 @@ class CarryOn(unittest.TestCase):
     def test_ran_too_long_counts_the_tickets_sessions_together(self):
         budgets, outcomes = [], ["limit", "done"]
 
-        def fake(run, ticket, text, resume=None, n=1, budget=None):
+        def fake(run, ticket, text, resume=None, n=1, budget=None, **kw):
             budgets.append(budget)
             time.sleep(0.05)
             s = stream.Stream(session_id="sess-1")
@@ -220,7 +220,7 @@ class CarryOn(unittest.TestCase):
         self.assertEqual(dict(self.events)["limit over"]["why"], "the reset passed")
 
     def test_a_limit_with_no_session_id_stops_the_run(self):
-        def fake(run, ticket, text, resume=None, n=1, budget=None):
+        def fake(run, ticket, text, resume=None, n=1, budget=None, **kw):
             return 1, stream.Stream(limit="You've hit your limit", is_error=True), False
         self.r._session = fake
         _, s, _, stopped = self.r._sessions("run-x", self.ticket(), "p")

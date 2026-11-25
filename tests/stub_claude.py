@@ -2,7 +2,7 @@ r"""A stand-in for `claude` on the sample workspace (out\sample-limit-settings.j
 with `--offline` (out\sample-offline-settings.json), a made-up lost connection; with `--login`
 (out\sample-login-settings.json), a made-up refused login (a 401); with `--build`
 (out\sample-chrome-settings.json), no limit: it builds the ticket at once, skipping its clicks when the
-prompt says how. The end of a run's click pass and summary prompts write what they ask, and commit.
+prompt says how (taking the seconds out\stub-slow.txt names, if any). The end of a run's click pass and summary prompts write what they ask, and commit.
 
 Started fresh (`-p`), it writes a stream that hits a usage limit in a middle `result` line, with a
 `rate_limit_event` whose reset is two hours away, and exits 1; with `--offline`, an error result holding a
@@ -32,7 +32,8 @@ def main(argv):
         f.write(json.dumps({"t": time.time(), "argv": argv}) + "\n")
     text = argv[argv.index("-p") + 1] if "-p" in argv else ""
     found = re.search(r"([\w.-]+\\)?(\d+-[\w-]+\.md)", text)
-    say({"type": "system", "subtype": "init", "session_id": SESSION})
+    given = {k: argv[argv.index(f"--{k}") + 1] for k in ("model", "effort") if f"--{k}" in argv}
+    say({"type": "system", "subtype": "init", "session_id": SESSION, **given})  # as claude's: the model it runs on
     if text.startswith("Click pass"):  # each named ticket gets its click pass line
         for path in re.findall(r"`([\w.-]+\\\d+-[\w-]+\.md)`", text):
             with open(path, "a", encoding="utf-8", newline="\n") as f:
@@ -81,6 +82,10 @@ def main(argv):
     if not found:
         say({"type": "result", "is_error": True, "result": "no ticket named in the prompt", "session_id": SESSION})
         return 1
+    try:  # out\stub-slow.txt: seconds a build takes, so a click can catch a ticket running
+        time.sleep(float(open(os.path.join(ROOT, "out", "stub-slow.txt"), encoding="utf-8").read()))
+    except (OSError, ValueError):
+        pass
     folder, file = (found.group(1) or "").rstrip("\\") or "tickets", found.group(2)
     nn = file.split("-")[0]
     path = os.path.join(folder, file)
