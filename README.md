@@ -142,16 +142,16 @@ session how to set its Status and commit, so it can meet the checks.
    record. A waiting ticket's ticks and Advanced still change; a started one's are locked.
 4. **A failed ticket** gets one fix session: "Fixing NN: its checks failed", "fix 1 of 1". If the
    fix fails too, the run stops.
-5. **Stop** ends the running session and keeps its work. The page shows "Stopped: <why>" and
-   **Carry on from NN**, which re-checks that ticket and carries its session on (`--resume`) if it
-   was mid-work. A ticket that failed after its fix stays stopped.
+5. **Stop** ends the running session and keeps its work. The page shows "Stopped: <why>",
+   **Carry on from NN** and **New run**, with the run's ticks locked. Carry on re-checks that ticket
+   and carries its session on (`--resume`) if it was mid-work; a ticket that failed after its fix
+   stays stopped. **New run** leaves the stopped run behind and shows the ticket list with Start.
 6. **The end:** a click pass, if any ticket skipped its clicks, then a summary session. The page
    shows "Finished: N of M built" and **Summary for you** with **Open in full**. **New run** goes
    back to the ticket list.
 
-Windows stays awake while a run lasts. A Windows notice goes out at a usage limit, a Chrome pause and
-the finish. (A second failure is not sent as a Windows notice yet; the `/afk-deck` window tells the
-phone.)
+Windows stays awake while a run lasts. A Windows notice goes out at a usage limit, a Chrome pause, a
+second failure and the finish.
 
 ## When it waits
 
@@ -160,7 +160,7 @@ phone.)
 | LIMIT, "Usage limit on <account>" and a countdown | `/login` to another account in any Claude window: the ticket carries on within a minute, same session, work kept. Or nothing: it carries on 3 minutes after the reset. |
 | LIMIT, "now: login refused", "Login refused on <account>" | `/login` in any Claude window. It looks each minute for up to 12 hours, then stops. |
 | LIMIT, "now: no connection", "No connection" | Nothing. It tries again every 10 minutes for up to 3 hours, then stops. |
-| CHROME, "Paused: no Chrome for <account>" | Open that account's Chrome window with the Claude extension connected, then **Carry on**. |
+| CHROME, "Paused: no Chrome for <account>" | Open that account's Chrome window with the Claude extension connected, then **Carry on**. Or **New run** to leave the run. |
 | STOPPED, "Ran too long" or "Interrupted too often" | The ticket took 8 hours, or 30 carry-ons. Read its reply; **Carry on from NN** re-checks it first. |
 | The page does not load | The program died. Run `.\afk-deck.bat` again: a session still running is taken back; otherwise "Stopped: the program stopped at <time>" and **Carry on**. Its output is in `runs\program.log`. |
 
