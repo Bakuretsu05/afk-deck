@@ -4,7 +4,7 @@
 # 17: Each ticket's sessions run on the default model and effort, or its own
 
 **Category:** enhancement
-**Status:** ready-for-agent
+**Status:** in progress (main)
 **Blocked by:** 03, 12
 **Design:** `design.md`: The words (Model), Settings (`model`), A ticket's session (the command),
 The page (the ticket table's Advanced control, the Ready state's This run panel);
