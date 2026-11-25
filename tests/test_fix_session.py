@@ -164,6 +164,9 @@ class FixFlow(unittest.TestCase):
             p = mock.patch.object(runner.record, target, fake)
             p.start()
             self.addCleanup(p.stop)
+        q = mock.patch.object(runner.notice, "send")  # never a real Windows notice from a test
+        self.send = q.start()
+        self.addCleanup(q.stop)
         self.r = runner.Runner(self.ws)
         self.r.run = "run-x"
         self.sessions = []  # each: its prompt, resume and fix
@@ -215,6 +218,7 @@ class FixFlow(unittest.TestCase):
         self.assertIn("06-fix-check.txt", self.texts)
         self.assertEqual(self.kinds("fix stage")[-1]["stage"], "Checks again")
         self.assertEqual(self.kinds("notice due"), [])
+        self.send.assert_not_called()
 
     def test_a_second_failure_stops_the_run_and_tells_windows(self):
         self.r._session = self.session
@@ -225,7 +229,8 @@ class FixFlow(unittest.TestCase):
         self.assertEqual(why, f"06 failed its checks after its fix session: {COMMIT}, {STATUS}, {UNCOMMITTED}")
         self.assertEqual(len(self.sessions), 2)  # one fix only
         self.assertIn(runner.REVIEW_OFF, self.sessions[1]["text"])  # under the ticket's ticks
-        self.assertEqual(self.kinds("notice due")[0]["what"], "second failure")
+        self.assertEqual(self.kinds("notice due")[0]["what"], "second failure")  # the phone reads this one
+        self.send.assert_called_once_with("run-x", "second failure", f"Stopped: {why}")
 
     def test_a_ticket_that_passes_gets_no_fix(self):
         def build():

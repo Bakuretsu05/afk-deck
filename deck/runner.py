@@ -659,8 +659,9 @@ class Runner:
                                                        since, fix=True, clicks=ticks["clicks"], model=ticks)
         if state == "FAILED":
             why = f"{nn} failed its checks after its fix session: {', '.join(failed)}"
-            if not self.stopping:  # a second failure: Windows is told (ticket 06 sends it)
+            if not self.stopping:  # a second failure: Windows is told; the phone reads `notice due`
                 record.event(run, "notice due", ticket=nn, what="second failure", text=f"Stopped: {why}")
+                notice.send(run, "second failure", f"Stopped: {why}")
         return state, why
 
     def _try(self, run, ticket, base, tree, spent, text, resume, carry, adopted, since=None, fix=False, clicks=False,

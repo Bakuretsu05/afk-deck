@@ -315,7 +315,7 @@ function runBar(inRun) {
     const at = S.run.stopped && S.run.stopped.t;
     const why = S.run.stopped ? S.run.stopped.why + (S.run.stopped.program && at ? " at " + clock(at) : "") : carry.why;
     bar.innerHTML = `<div class="grow"><div class="big" id="stopped-why">Stopped: ${esc(why)}</div>${segs}
-      <div class="sub"><span id="built">${built} of ${counted.length} built</span> · Left <span class="mono" id="left">${left}</span>${at && !S.run.stopped.program ? ` · stopped <span class="mono" id="stopped-at">${clock(at)}</span>` : ""}</div></div>
+      <div class="sub"><span id="built">${built} of ${counted.length} built</span> · Left <span class="mono" id="left">${left}</span>${at && !S.run.stopped.program ? ` · stopped <span class="mono" id="stopped-at">${clock(at)}</span>` : ""}${told && at && new Date(n.t) >= new Date(at) ? " · " + told : ""}</div></div>
       <button id="carry" ${acting ? "disabled" : ""}>${carry.next ? `Carry on from ${carry.next}` : "Carry on"}</button>`;
     $("carry").onclick = carryOn;
     return;
