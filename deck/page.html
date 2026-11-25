@@ -132,6 +132,8 @@ a.button:hover { border-color: var(--accent); }
 .browsers { list-style: none; margin: 0 0 8px; padding: 0; }
 .browsers li { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 0; font-size: 13px; }
 .v.no { color: var(--bad); }
+.v.ok { color: var(--good); }
+.v.wait { color: var(--wait); }
 .toolline .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 #side:not(:empty) + #note { margin-top: 16px; }
 #note textarea { width: 100%; resize: vertical; background: var(--tile); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; font: 14px/1.45 Inter, system-ui, sans-serif; }
@@ -147,6 +149,7 @@ a.button:hover { border-color: var(--accent); }
   <div class="hfacts">
     <div class="hf"><div class="k">Logged in</div><div class="v mono" id="account">none</div></div>
     <div class="hf"><div class="k">Chrome</div><div class="v mono" id="chrome">not checked</div></div>
+    <div class="hf"><div class="k">Phone</div><div class="v mono" id="phone">no /afk-deck window</div></div>
     <div class="hf" id="u-five_hour"></div>
     <div class="hf" id="u-seven_day"></div>
   </div>
@@ -299,6 +302,10 @@ function header() {
   $("chrome").textContent = !(S.browsers || []).length ? "not used" : !ch ? "not checked"
     : ch.ok ? (ch.account || "connected") : "none";
   $("chrome").className = "v mono" + (ch && !ch.ok && (S.browsers || []).length ? " no" : "");
+  // Phone: the /afk-deck window's last look (open, none, or silent while the account is at its limit).
+  const ph = (S.phone && S.phone.status) || "no /afk-deck window";
+  $("phone").textContent = ph;
+  $("phone").className = "v mono" + (ph === "/afk-deck open" ? " ok" : ph === "silent at the limit" ? " wait" : "");
   // Numbers seen under another login are that account's, not this one's.
   const other = S.usage && S.usage.account && S.usage.account !== S.account;
   const u = other ? null : S.usage;

@@ -1,12 +1,13 @@
 """The page on 127.0.0.1:8766 and the calls it makes: the state (with the running ticket's stages and
 latest tool line), Start, Stop, Carry on, a waiting ticket's ticks, a ticket's whole reply (Open in full),
-and a note."""
+a note, and the `/afk-deck` window's look."""
 import html
 import os
 
 from flask import Flask, abort, jsonify, request, send_from_directory
 
 from deck import record, stream, tickets
+from deck.window import Window
 from deck.runner import Runner
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -124,6 +125,12 @@ def make_app(ws):
     app = Flask(__name__)
     runner = Runner(ws)
     runner.recover()  # after a crash or a restart: adopts a session still running, or shows the run stopped
+    window = Window()
+
+    def full_state():
+        s = state(ws, runner)
+        s["phone"] = window.status(s)
+        return s
 
     @app.get("/")
     def page():
@@ -131,7 +138,14 @@ def make_app(ws):
 
     @app.get("/api/state")
     def api_state():
-        return jsonify(state(ws, runner))
+        return jsonify(full_state())
+
+    @app.post("/api/window")
+    def api_window():
+        """A look from the `/afk-deck` window: it is there now. Answers the phone news it has not had."""
+        run_id = runner.run or record.latest_run()
+        news = window.look(record.read_events(run_id) if run_id else [])
+        return jsonify(news=news, phone=window.status(state(ws, runner)))
 
     @app.get("/summary/<run_id>")
     def summary(run_id):
