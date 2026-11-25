@@ -53,6 +53,7 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 20px; pa
 .grow { flex: 1; min-width: 200px; }
 button { height: 44px; padding: 0 20px; border: 0; border-radius: 8px; font: 600 14px Inter, sans-serif; cursor: pointer; background: var(--accent); color: var(--accent-text); }
 button:disabled { background: var(--tile); color: var(--faint); cursor: not-allowed; }
+button.ghost:not(:disabled) { background: var(--tile); color: var(--text); box-shadow: inset 0 0 0 1px var(--border); }
 button.stop:not(:disabled) { background: var(--bad-bg); color: var(--bad); box-shadow: inset 0 0 0 1px var(--banner-bad-border); }
 .tries { list-style: none; margin: 0 0 12px; padding: 0; font-size: 13px; }
 .tries li { display: grid; grid-template-columns: 48px 1fr; gap: 2px 10px; padding: 6px 0; border-bottom: 1px solid var(--border); }
@@ -198,11 +199,11 @@ const modelName = id => ((S.models || []).find(m => m[0] === id) || [id, id])[1]
 const ownBadge = own => own && (own.model || own.effort) ? `${own.model ? modelName(own.model) : "Default"} · ${own.effort || "Default"}` : "";
 // The Advanced control of a row: its own picks, whether they can change, or null when it has none.
 function advView(t) {
-  if (S.running) {
+  if (S.running || stoppedView()) {  // a stopped run's waiting tickets wait for Carry on, locked
     if (!t.in_run) return null;
     const waiting = ["WAITING", "LEFT OUT"].includes(t.badge);
     if (!waiting && !t.started) return null;
-    return {own: t.own || {}, can: waiting};
+    return {own: t.own || {}, can: waiting && S.running, why: waiting ? "stopped" : "started"};
   }
   if (t.ready) return {own: ownPicks[t.number] || {}, can: true};
   return t.in_run && t.started ? {own: t.own || {}, can: false} : null;  // what the last run built it on, locked
@@ -220,7 +221,7 @@ function advRow(t, a) {
   return `<tr class="advrow" data-adv-row="${t.number}"><td></td><td colspan="7"><div class="picks">
     <label>Model <select data-pick="model" data-n="${t.number}" ${dis} aria-label="Model ${t.number}">${options(S.models || [], a.own.model, true)}</select></label>
     <label>Effort <select data-pick="effort" data-n="${t.number}" ${dis} aria-label="Effort ${t.number}">${options((S.efforts || []).map(e => [e, e]), a.own.effort, true)}</select></label>
-    ${a.can ? "" : `<span>locked: started</span>`}</div></td></tr>`;
+    ${a.can ? "" : `<span>locked: ${a.why || "started"}</span>`}</div></td></tr>`;
 }
 async function setOwn(n, pick, value) {
   if (document.activeElement) document.activeElement.blur();  // lets the poll render again
@@ -259,14 +260,15 @@ const clock = t => new Date(t).toLocaleTimeString([], {hour: "2-digit", minute: 
 // one's are shown locked. Review and Clicks are off whenever Build is off.
 const none = {show: false, on: false, can: false};
 function view(t) {
-  if (S.running) {
+  if (S.running || stoppedView()) {  // stopped, the run's ticks are shown locked until Carry on
     if (!t.in_run) return {badge: "LEFT OUT", build: none, review: none, clicks: none};  // ticked off at Start
     const waiting = t.badge === "WAITING", left = t.badge === "LEFT OUT", started = !waiting && !left;
     if (started && !t.started) return {badge: t.badge, build: none, review: none, clicks: none};  // SKIPPED or blocked, no session
+    const live = S.running;
     return {badge: t.badge,
-      build: {show: true, on: !left, can: !started},
-      review: {show: true, on: !left && t.review, can: waiting},
-      clicks: {show: true, on: !left && t.clicks, can: waiting}};
+      build: {show: true, on: !left, can: live && !started},
+      review: {show: true, on: !left && t.review, can: live && waiting},
+      clicks: {show: true, on: !left && t.clicks, can: live && waiting}};
   }
   if (!t.ready) return {badge: t.badge, build: none, review: none, clicks: none};
   const on = !off.build.has(t.number);
@@ -281,15 +283,23 @@ const LABEL = {build: "Build", review: "Review", clicks: "Clicks"};
 const tickBox = (kind, n, st) => !st.show ? "" :
   `<label class="tick" title="${LABEL[kind]} ${n}"><input type="checkbox" data-kind="${kind}" data-n="${n}" ${st.on ? "checked" : ""} ${st.can ? "" : "disabled"} aria-label="${LABEL[kind]} ${n}"></label>`;
 
-// Finished, until New run: the run bar says so and the side shows the summary. New run is remembered in
-// this browser only (a convenience; the page is right without it).
+// Finished, until New run: the run bar says so and the side shows the summary. Stopped or paused for
+// Chrome, until New run: the run bar has Carry on and New run, the table shows the run locked, and Start
+// waits. New run leaves the run behind; it is remembered in this browser only (a convenience).
 let newRun = null;
 try { newRun = localStorage.getItem("afk-new-run"); } catch (e) {}
 const finishedView = () => !!(S.run && !S.running && S.run.finished && newRun !== S.run.id);
+const stoppedView = () => !!(S.run && !S.running && !S.run.finished && S.run.carry && newRun !== S.run.id);
+function leaveRun() {
+  newRun = S.run.id;
+  try { localStorage.setItem("afk-new-run", newRun); } catch (e) {}
+  render();
+}
+const newRunButton = () => `<button id="new-run" class="ghost">New run</button>`;
 
 function runBar(inRun) {
   const bar = $("runbar");
-  if (!S.run || !inRun.length || (!S.running && S.run.finished && !finishedView())) { bar.hidden = true; return; }
+  if (!S.run || !inRun.length || (!S.running && newRun === S.run.id)) { bar.hidden = true; return; }
   const counted = inRun.filter(t => t.badge !== "LEFT OUT");
   const built = counted.filter(t => ["BUILT", "BUILT, NO REVIEW", "FIXED"].includes(t.badge)).length;
   const end = S.run.finished || (S.run.stopped && S.run.stopped.t);
@@ -306,8 +316,9 @@ function runBar(inRun) {
     bar.className = "panel banner runbar wait";
     bar.innerHTML = `<div class="grow"><div class="big" id="chrome-why">Paused: ${esc(carry.why)}</div>${segs}
       <div class="sub">Open its Chrome window with the Claude extension connected, then Carry on · <span id="built">${built} of ${counted.length} built</span></div></div>
-      <button id="carry" ${acting ? "disabled" : ""}>Carry on</button>`;
+      <button id="carry" ${acting ? "disabled" : ""}>Carry on</button>${newRunButton()}`;
     $("carry").onclick = carryOn;
+    $("new-run").onclick = leaveRun;
     return;
   }
   if (carry) {  // the Stopped banner: why, what is left, the time; Carry on from NN
@@ -316,8 +327,9 @@ function runBar(inRun) {
     const why = S.run.stopped ? S.run.stopped.why + (S.run.stopped.program && at ? " at " + clock(at) : "") : carry.why;
     bar.innerHTML = `<div class="grow"><div class="big" id="stopped-why">Stopped: ${esc(why)}</div>${segs}
       <div class="sub"><span id="built">${built} of ${counted.length} built</span> · Left <span class="mono" id="left">${left}</span>${at && !S.run.stopped.program ? ` · stopped <span class="mono" id="stopped-at">${clock(at)}</span>` : ""}${told && at && new Date(n.t) >= new Date(at) ? " · " + told : ""}</div></div>
-      <button id="carry" ${acting ? "disabled" : ""}>${carry.next ? `Carry on from ${carry.next}` : "Carry on"}</button>`;
+      <button id="carry" ${acting ? "disabled" : ""}>${carry.next ? `Carry on from ${carry.next}` : "Carry on"}</button>${newRunButton()}`;
     $("carry").onclick = carryOn;
+    $("new-run").onclick = leaveRun;
     return;
   }
   if (finishedView()) {  // Finished: N of M built; New run goes back to Ready
@@ -325,11 +337,7 @@ function runBar(inRun) {
     bar.innerHTML = `<div class="grow"><div class="big" id="finished">Finished: ${built} of ${counted.length} built</div>${segs}
       <div class="sub">Each ticket waits for your own click before you mark it done · <span class="mono">${time}</span>${told ? " · " + told : ""}</div></div>
       <button id="new-run">New run</button>`;
-    $("new-run").onclick = () => {
-      newRun = S.run.id;
-      try { localStorage.setItem("afk-new-run", newRun); } catch (e) {}
-      render();
-    };
+    $("new-run").onclick = leaveRun;
     return;
   }
   const ending = S.running && S.run.ending ? (S.run.ending === "Summary" ? "Writing the summary" : "Click pass") : "";
@@ -390,6 +398,10 @@ const carryOn = () => post("/api/carry-on");
 
 function render() {
   if (!S) return;
+  if (S.running && S.run && newRun === S.run.id) {  // left behind, then carried on (from another browser)
+    newRun = null;
+    try { localStorage.removeItem("afk-new-run"); } catch (e) {}
+  }
   $("ws").textContent = S.workspace;
   header();
   const inRun = S.tickets.filter(t => t.in_run);
@@ -398,7 +410,7 @@ function render() {
 
   const b = $("banner");
   const limited = S.running && inRun.find(t => t.badge === "LIMIT" && t.limit);
-  b.hidden = (S.running && !limited) || finishedView();
+  b.hidden = (S.running && !limited) || finishedView() || stoppedView();
   b.className = "panel banner" + (limited ? " wait" : "");
   if (limited && limited.limit.what === "offline") {
     const L = limited.limit;
@@ -536,7 +548,7 @@ function thisRun(views) {
 }
 
 function renderSide(inRun, views) {
-  const before = S.running ? "" : thisRun(views);
+  const before = S.running || stoppedView() ? "" : thisRun(views);  // This run plans a new run: after New run
   const cur = inRun.find(t => t.badge === "RUNNING" || t.badge === "LIMIT" || t.badge === "FIXING");
   if (S.running && cur && cur.badge === "FIXING" && cur.fix) { $("side").innerHTML = fixSide(cur); return; }
   const replied = inRun.filter(t => t.finished && t.reply).sort((a, b) => new Date(a.finished) - new Date(b.finished));
@@ -558,7 +570,7 @@ function renderSide(inRun, views) {
     return;
   }
   if (finishedView()) { $("side").innerHTML = summarySide(inRun); return; }
-  if (!S.running && S.run && S.run.carry) {
+  if (stoppedView()) {
     $("side").innerHTML = before + (S.run.carry.state === "CHROME" ? browsersSide() : "") + stoppedSide(S.run.carry, inRun);
     return;
   }
