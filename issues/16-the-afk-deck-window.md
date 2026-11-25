@@ -3,7 +3,7 @@
 # 16: `/afk-deck`: the optional window that opens the page, tells the phone and restarts the program
 
 **Category:** enhancement
-**Status:** in progress (main)
+**Status:** built (2026-11-25)
 **Blocked by:** 10, 14
 **Design:** `design.md`: `/afk-deck`, Notifications (phone), the header's Phone status;
 `decisions\0012`, `0013`.
@@ -25,3 +25,31 @@
 - [ ] Closing the window never stops the run; the header turns to "no /afk-deck window".
 
 ## Comments
+
+**2026-11-25, built on main.**
+
+- **Built:** `deck\window.py`: the program keeps the window's last look (`POST /api/window`) and
+  answers it with the phone news it has not had; the header's **Phone** shows `/afk-deck open`,
+  `no /afk-deck window` or `silent at the limit`. `python -m deck.window look [settings]` starts the
+  program and opens the page when it is not up; `watch [settings]` looks every 20 s, prints
+  `PHONE: <text>` per piece of news and `RESTARTED:` when it found the program dead and started it
+  again, and ends when its Claude window closes. The skill is `skill\afk-deck\SKILL.md` (a Monitor
+  on `watch`, a PushNotification per `PHONE:` line); `install-skill.ps1` installs it to
+  `%USERPROFILE%\.claude\skills\afk-deck` with the deck's folder written in (installed, on
+  Marvin's yes). Tests: `tests\test_window.py`, 11; 227 pass.
+- **Checked:** with nothing on 8766, `look` started the sample program and opened the page (12 s).
+  Clicked in Chrome: Phone read `/afk-deck open` after a look and `no /afk-deck window` once 60 s
+  passed with none. On a sample run paused at CHROME the watch printed the CHROME notice within
+  20 s and PushNotification answered "Mobile push requested".
+- **Decided without Marvin:** a window is open for 60 s after its last look (three missed looks);
+  a window opened after a CHROME pause, failure or finish is not told of it (old news); the phone's
+  words are the Windows notice's; a restart is said in the window, never pushed (not on the phone
+  list in `design.md`); the program is started from the window out of its job when Windows allows.
+- **Not proved here:** that closing a real window leaves the program running. Every process on this
+  PC is in an app-control job, so it cannot be told from inside a session.
+- **Found, not fixed (its own ticket):** the Windows notice for a second failure is never sent: the
+  runner writes `notice due` and nothing sends it. The phone reads that event, so it is told.
+- **Click:** in a Claude window opened in `out\sample-workspace`, type
+  `/afk-deck out\sample-chrome-settings.json`; Phone turns `/afk-deck open`. Carry on on the page
+  (it pauses at CHROME again): the phone gets the notice. Close that window: the program stays up and,
+  within a minute, Phone reads `no /afk-deck window` after a reload.
